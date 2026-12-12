@@ -2,7 +2,16 @@ import { convexTest } from "convex-test";
 import { expect, it, vi, afterEach } from "vitest";
 import schema from "../convex/schema";
 import { api, internal } from "../convex/_generated/api";
-import { prompts, insight, verdict, DAY } from "../convex/game";
+import {
+  prompts,
+  insight,
+  verdict,
+  DAY,
+  LAUNCH_DAY,
+  dayNumber,
+  guessEmoji,
+  scoreRank,
+} from "../convex/game";
 const modules = import.meta.glob("../convex/**/*.ts");
 const db = api.referendums;
 const setup = () => convexTest(schema, modules);
@@ -24,7 +33,8 @@ async function finish(
 ) {
   for (let index = 0; index < 3; index++)
     await t.mutation(db.answer, {
-      ...{ day, token: args.token },
+      day: args.day,
+      token: args.token,
       index,
       agree,
       prediction: 50,
@@ -500,4 +510,29 @@ it("serves invite preview hooks without leaking choices, random unvoted polls, a
       total: 1,
     },
   ]);
+});
+it("reports daily streak, invite token, day number, and guess accuracy helpers", async () => {
+  expect(dayNumber(LAUNCH_DAY)).toBe(1);
+  expect(dayNumber(LAUNCH_DAY + 4)).toBe(5);
+  expect(guessEmoji(95)).toBe("🟩");
+  expect(guessEmoji(80)).toBe("🟨");
+  expect(guessEmoji(40)).toBe("⬛");
+  expect(guessEmoji(null)).toBe("⬜");
+  expect(scoreRank(92)).toBe("telepathic");
+  expect(scoreRank(80)).toBe("reads the room");
+  expect(scoreRank(20)).toBe("from another planet");
+
+  const t = setup();
+  vi.useFakeTimers();
+  vi.setSystemTime(day * DAY);
+  const token = await t.action(db.session, {});
+  await t.mutation(db.enter, { token, day });
+  await finish(t, { token, day }, true);
+  vi.setSystemTime((day + 1) * DAY);
+  await t.mutation(db.enter, { token, day: day + 1 });
+  await finish(t, { token, day: day + 1 }, false);
+  const invite = await t.mutation(db.share, { token, day: day + 1 });
+  const board = await t.query(db.board, { token, day: day + 1 });
+  expect(board?.streak).toBe(2);
+  expect(board?.invite).toBe(invite);
 });

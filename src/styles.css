@@ -645,11 +645,156 @@ article button {
 .summary {
   text-align: center;
 }
+.summary .scorecard {
+  margin: 12px 0 16px;
+  padding: 22px 24px 20px;
+}
+.summary .scorecard .pair {
+  font-size: 30px;
+  gap: 10px;
+}
+.summary .scorecard .pair img {
+  width: 78px;
+}
+.score-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px 10px;
+  margin: 8px 0 2px;
+  color: var(--muted);
+  font-size: 17px;
+}
+.score-meta > span:not(:last-child):not(.streak-pill)::after {
+  content: "·";
+  margin-left: 10px;
+  opacity: 0.65;
+}
+.streak-pill {
+  background: color-mix(in srgb, var(--gold) 16%, transparent);
+  color: var(--gold);
+  border: 1px dashed color-mix(in srgb, var(--gold) 55%, transparent);
+  border-radius: 999px;
+  padding: 1px 10px;
+}
+.summary .scorecard h1 {
+  margin: 6px 0 8px;
+  font-size: clamp(32px, 5vw, 44px);
+}
+.score-hero {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin: 4px 0 12px;
+}
+.score-value {
+  font-size: 30px;
+  line-height: 1;
+  color: var(--ink);
+}
+.rank-pill {
+  display: inline-block;
+  font:
+    700 24px/1.1 Caveat,
+    cursive;
+  color: var(--mint);
+  border: 2px dashed color-mix(in srgb, var(--mint) 65%, transparent);
+  border-radius: 8px;
+  padding: 3px 12px;
+  transform: rotate(-2deg);
+}
+.tile-strip {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin: 10px auto 14px;
+}
+.tile {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 18px;
+  line-height: 1.1;
+  color: #39283b;
+  background: #b9daa9;
+  box-shadow: 0 2px #7b9c73;
+}
+.tile.no {
+  background: #efb2b9;
+  box-shadow: 0 2px #bb7f8d;
+}
+.tier-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  flex-shrink: 0;
+  border: 1.5px solid #39283b99;
+}
+.tier-dot.hit {
+  background: #48a860;
+}
+.tier-dot.close {
+  background: #f0be4a;
+}
+.tier-dot.miss {
+  background: #4b3b54;
+}
+.split-callout {
+  margin: 6px 0 4px;
+  color: var(--gold);
+  font-size: 19px;
+}
+.share-fallback {
+  margin-top: 10px;
+  font-size: 16px;
+}
 .summary .review-actions {
   justify-content: center;
+  margin-top: 12px;
 }
 .summary .panel button {
   margin-top: 0;
+}
+.answers-drawer {
+  margin: 0 0 26px;
+  text-align: left;
+}
+.answers-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 16px;
+  border-radius: 10px;
+  background: var(--paper);
+  border: 1.5px dashed color-mix(in srgb, var(--muted) 45%, transparent);
+  color: var(--ink);
+  text-decoration: none;
+  font-size: 19px;
+  transition: border-color 0.2s, color 0.2s;
+}
+.answers-toggle:hover {
+  border-color: var(--gold);
+  color: var(--gold);
+}
+.drawer-chevron {
+  color: var(--muted);
+  transition: transform 0.2s;
+}
+.answers-drawer[open] .drawer-chevron {
+  transform: rotate(180deg);
+}
+.answers-list {
+  padding: 4px 4px 0;
+}
+.summary .ask-form {
+  margin: 26px 0 20px;
 }
 .summary article {
   text-align: left;
@@ -881,36 +1026,7 @@ article button {
   .theme {
     top: 11px;
   }
-  .guess-box {
-  margin: 18px 0 8px;
-}
-.guess-box input[type="range"] {
-  margin-top: 12px;
-}
-.picked-badge img {
-  width: 30px;
-  height: auto;
-}
-.guess-card h1 {
-  min-height: 1.4em;
-  margin: 10px 0 4px;
-}
-.spotlight {
-  text-align: center;
-}
-.spotlight p:last-child {
-  margin-bottom: 0;
-}
-.ask-form {
-  text-align: left;
-}
-.summary .ask-form .review-actions {
-  justify-content: flex-start;
-}
-.summary .ask-form button {
-  margin-top: 6px;
-}
-.timer {
+  .timer {
     margin-top: 14px;
   }
   .card h1 {

@@ -371,6 +371,30 @@ export const board = query({
           .order("desc")
           .take(100)
       : [];
+    let streak = 0;
+    if (done) {
+      const recent = await ctx.db
+        .query("plays")
+        .withIndex("player", (q) => q.eq("player", p._id))
+        .order("desc")
+        .take(90);
+      const liveDays: number[] = [];
+      for (const item of recent) {
+        if (item.late) continue;
+        if (liveDays.length && item.day < liveDays[liveDays.length - 1] - 1)
+          break;
+        const itemRound = item.day === day ? r : await round(ctx, item.day);
+        if (itemRound && item.choices.length === itemRound.questions.length) {
+          if (liveDays.length === 0) {
+            if (item.day < today() - 1) break;
+            liveDays.push(item.day);
+          } else if (liveDays[liveDays.length - 1] - item.day === 1) {
+            liveDays.push(item.day);
+          }
+        }
+      }
+      streak = liveDays.length;
+    }
     return {
       answers: r.polls
         ? await Promise.all(
@@ -394,6 +418,8 @@ export const board = query({
       results: mine,
       duels,
       n: r.n,
+      streak,
+      invite: s.invite ?? null,
       shared: s.shared,
       myCode: opponent ? alias(opponent.player, p._id) : null,
       friend: opponent?.choices ?? null,

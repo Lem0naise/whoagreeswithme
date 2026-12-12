@@ -9,7 +9,13 @@ import {
 import { ConvexError } from "convex/values";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "../convex/_generated/api";
-import { DAY } from "../convex/game";
+import {
+  DAY,
+  dayNumber,
+  guessEmoji,
+  guessTier,
+  scoreRank,
+} from "../convex/game";
 type Options = { left: string; right: string };
 const standard = { left: "Agree", right: "Disagree" };
 function pick(q: { options?: Options }, left: boolean) {
@@ -112,8 +118,15 @@ async function download(
   day: number,
   choices: boolean[],
   questions: Board["questions"],
-  common?: number,
+  opts: {
+    common?: number;
+    scores?: (number | null)[];
+    avgScore?: number | null;
+    streak?: number;
+    rarest?: string;
+  } = {},
 ) {
+  const { common, scores, avgScore, streak, rarest } = opts;
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 1080;
   const c = canvas.getContext("2d")!;
@@ -134,38 +147,72 @@ async function download(
   for (let y = 100; y < 1020; y += 54) c.fillRect(54, y, 972, 1);
   c.textAlign = "center";
   c.fillStyle = "#ffda90";
-  c.font = "700 70px Caveat";
-  c.fillText("who agrees with me?", 540, 175);
-  c.fillStyle = "#fff1df";
-  c.font = '88px "Patrick Hand"';
+  c.font = "700 66px Caveat";
+  c.fillText("who agrees with me?", 540, 150);
+  c.fillStyle = "#cbb7cf";
+  c.font = '34px "Patrick Hand"';
   c.fillText(
-    common === undefined
-      ? "how alike are we?"
-      : Math.round((common * 100) / choices.length) + "% compatible",
+    `day #${dayNumber(day)}${streak && streak >= 2 ? `  ·  ${streak} day streak` : `  ·  ${date(day)}`}`,
     540,
-    340,
+    208,
   );
-  art.forEach((img, i) => c.drawImage(img, 245 + i * 340, 375, 250, 204));
+  if (common !== undefined) {
+    c.fillStyle = "#fff1df";
+    c.font = '86px "Patrick Hand"';
+    c.fillText(
+      Math.round((common * 100) / choices.length) + "% compatible",
+      540,
+      322,
+    );
+  } else if (avgScore != null) {
+    c.fillStyle = "#fff1df";
+    c.font = '94px "Patrick Hand"';
+    c.fillText(avgScore + "/100", 540, 314);
+    c.fillStyle = "#bae0b4";
+    c.font = "700 48px Caveat";
+    c.fillText(scoreRank(avgScore), 540, 368);
+  } else {
+    c.fillStyle = "#fff1df";
+    c.font = '84px "Patrick Hand"';
+    c.fillText("how alike are we?", 540, 326);
+  }
+  art.forEach((img, i) => c.drawImage(img, 245 + i * 340, 400, 240, 196));
   c.fillStyle = "#edabb2";
-  c.fillText("♡", 540, 508);
+  c.font = '76px "Patrick Hand"';
+  c.fillText("♡", 540, 526);
   const step = choices.length <= 3 ? 250 : 170;
   const startX = 540 - ((choices.length - 1) * step) / 2;
+  const tierColor = {
+    hit: "#9ad69c",
+    close: "#f6d48c",
+    miss: "#756280",
+    none: "",
+  };
   choices.forEach((v, i) => {
     const x = startX + i * step;
     c.fillStyle = v ? "#b7dba8" : "#edabb2";
     c.beginPath();
-    c.arc(x, 705, 65, 0, Math.PI * 2);
+    c.arc(x, 712, 62, 0, Math.PI * 2);
     c.fill();
     c.fillStyle = "#33273c";
-    c.font = '44px "Patrick Hand"';
-    c.fillText(pick(questions[i], v), x, 720, 115);
+    c.font = '42px "Patrick Hand"';
+    c.fillText(pick(questions[i], v), x, 726, 110);
+    const tier = guessTier(scores?.[i] ?? null);
+    if (tier !== "none") {
+      c.fillStyle = tierColor[tier];
+      c.beginPath();
+      c.roundRect(x - 16, 792, 32, 32, 7);
+      c.fill();
+    }
   });
   c.fillStyle = "#ffefdd";
-  c.font = '42px "Patrick Hand"';
-  c.fillText("today · " + date(day), 540, 870);
-  c.fillText(location.host, 540, 958);
+  c.font = '38px "Patrick Hand"';
+  c.fillText(rarest || "can you beat my score?", 540, 892, 860);
+  c.fillStyle = "#cbb7cf";
+  c.font = '36px "Patrick Hand"';
+  c.fillText(location.host || "whoagreeswith.me", 540, 964);
   const a = document.createElement("a");
-  a.download = "whoagreeswithme-" + day + ".png";
+  a.download = `whoagreeswithme-day-${dayNumber(day)}.png`;
   a.href = canvas.toDataURL();
   a.click();
 }
@@ -180,11 +227,18 @@ function Summary({
   token: string;
 }) {
   const share = useMutation(db.share);
-  const [link, setLink] = useState(""),
-    [error, setError] = useState("");
+  const [link, setLink] = useState(() =>
+    data.invite
+      ? location.origin + "/?day=" + day + "&invite=" + data.invite
+      : "",
+  );
+  const [shareStatus, setShareStatus] = useState("");
+  const [shareFallback, setShareFallback] = useState("");
+  const [error, setError] = useState("");
   const total = data.questions.length;
   const common = data.friend?.filter((v, i) => v === data.choices[i]).length;
   const duel = data.duels;
+  const streak = data.streak ?? 0;
   const scores = data.results.flatMap((r) =>
     r.score === null ? [] : [r.score],
   );
@@ -192,70 +246,159 @@ function Summary({
   const avgScore = scores.length
     ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length)
     : null;
+  const rank = avgScore !== null ? scoreRank(avgScore) : null;
+  const num = dayNumber(day);
   const grid = data.choices.map((c) => (c ? "🌱" : "🐱")).join(" ");
+  const accuracyGrid = data.results.map((r) => guessEmoji(r.score)).join(" ");
   const shareText = [
-    "whoagreeswith.me",
-    avgScore !== null ? `${grid} · ${avgScore}/100` : grid,
+    `whoagreeswith.me #${num}`,
+    grid,
+    avgScore !== null && rank
+      ? `${accuracyGrid} · ${avgScore}/100 (${rank})`
+      : null,
+    streak >= 2 ? `🔥 ${streak} day streak` : null,
     "how alike are we?",
-  ].join("\n");
+  ]
+    .filter((line): line is string => Boolean(line))
+    .join("\n");
+  const splitItem = data.friend
+    ? data.results.find((r, i) => data.friend![i] !== r.agree)
+    : undefined;
+  const rarestText =
+    data.n >= 5
+      ? `Rarest take · ${pct(rare.count, rare.n)} picked “${pick(rare, rare.agree)}”`
+      : "";
+
+  async function onShare() {
+    setError("");
+    setShareFallback("");
+    try {
+      const url =
+        link ||
+        location.origin +
+          "/?day=" +
+          day +
+          "&invite=" +
+          (await share({ token, day }));
+      if (!link) setLink(url);
+      if (navigator.share) {
+        try {
+          await navigator.share({ text: shareText, url });
+          setShareStatus("Shared!");
+          return;
+        } catch (e) {
+          if (e instanceof Error && e.name === "AbortError") return;
+        }
+      }
+      try {
+        await navigator.clipboard.writeText(shareText + "\n" + url);
+        setShareStatus("Copied!");
+      } catch {
+        setShareFallback(url);
+      }
+    } catch (e) {
+      setError(message(e));
+    }
+  }
+
   return (
     <main className="summary">
-      <Pair />
-      <h1>
-        {common !== undefined
-          ? "You agree on " + common + " of " + total + "."
-          : data.n < 2
-            ? "all done!"
-            : data.results.filter((r) => r.count * 2 > r.n).length +
-              "/" +
-              total +
-              " with the majority"}
-      </h1>
-      <p className="muted-line">
-        {data.n} {data.n === 1 ? "player" : "players"}
-        {avgScore !== null && ` · guess score ${avgScore}/100`}
-        {data.myCode && ` · ${data.myCode}`}
-      </p>
-      {duel.length > 0 && (
-        <p className="muted-line">
-          Prediction duel · You{" "}
-          {Math.round(duel.reduce((n, x) => n + x.mine, 0) / duel.length)} vs
-          friend{" "}
-          {Math.round(duel.reduce((n, x) => n + x.theirs, 0) / duel.length)}
-        </p>
-      )}
-      {data.n >= 5 && (
-        <p className="muted-line">
-          Rarest · {pct(rare.count, rare.n)} picked “{pick(rare, rare.agree)}”
-        </p>
-      )}
-      <section className="panel">
-        <div className="review-actions">
-          {link ? (
-            <Share text={shareText} url={link} />
-          ) : (
-            <button
-              className="primary"
-              onClick={async () => {
-                try {
-                  setLink(
-                    location.origin +
-                      "/?day=" +
-                      day +
-                      "&invite=" +
-                      (await share({ token, day })),
-                  );
-                } catch (e) {
-                  setError(message(e));
-                }
-              }}
-            >
-              Challenge a friend ↗
-            </button>
+      <section className="panel scorecard">
+        <Pair />
+        <p className="score-meta">
+          <span>day #{num}</span>
+          {streak >= 2 && (
+            <span className="streak-pill">🔥 {streak} day streak</span>
           )}
+          {data.n >= 2 && <span>{data.n} players</span>}
+          {data.myCode && <span>{data.myCode}</span>}
+        </p>
+        <h1>
+          {common !== undefined
+            ? "You agree on " + common + " of " + total + "."
+            : data.n < 2
+              ? "all done!"
+              : data.results.filter((r) => r.count * 2 > r.n).length +
+                "/" +
+                total +
+                " with the majority"}
+        </h1>
+        {avgScore !== null && rank && (
+          <div className="score-hero">
+            <strong className="score-value">{avgScore}/100</strong>
+            <span className="rank-pill">{rank}</span>
+          </div>
+        )}
+        <div
+          className="tile-strip"
+          aria-label={
+            avgScore !== null
+              ? `Today’s picks and guess accuracy (${avgScore}/100)`
+              : "Today’s picks"
+          }
+        >
+          {data.results.map((r, i) => {
+            const tier = guessTier(r.score);
+            return (
+              <div
+                key={i}
+                className={"tile " + (r.agree ? "yes" : "no")}
+                title={
+                  r.score !== null
+                    ? `${pick(r, r.agree)} · guess ${r.guess}%`
+                    : pick(r, r.agree)
+                }
+              >
+                <span className="tile-pick">{pick(r, r.agree)}</span>
+                {tier !== "none" && (
+                  <span
+                    className={"tier-dot " + tier}
+                    aria-label={
+                      tier === "hit"
+                        ? "Spot-on guess"
+                        : tier === "close"
+                          ? "Close guess"
+                          : "Way off guess"
+                    }
+                  />
+                )}
+              </div>
+            );
+          })}
+        </div>
+        {data.friend && (
+          <p className="split-callout">
+            {splitItem
+              ? `You split on “${splitItem.text}”`
+              : `Same answers on all ${total}.`}
+          </p>
+        )}
+        {duel.length > 0 && (
+          <p className="muted-line">
+            Room-reading duel · You{" "}
+            {Math.round(duel.reduce((n, x) => n + x.mine, 0) / duel.length)} vs
+            friend{" "}
+            {Math.round(duel.reduce((n, x) => n + x.theirs, 0) / duel.length)}
+          </p>
+        )}
+        {rarestText && <p className="muted-line">{rarestText}</p>}
+        <div className="review-actions">
+          <button className="primary" onClick={onShare}>
+            {shareStatus === "Copied!"
+              ? "Copied! Share again ↗"
+              : shareStatus === "Shared!"
+                ? "Shared! Send again ↗"
+                : "Challenge a friend ↗"}
+          </button>
           <button
             onClick={() =>
-              download(day, data.choices, data.questions, common).catch(() =>
+              download(day, data.choices, data.questions, {
+                common,
+                scores: data.results.map((r) => r.score),
+                avgScore,
+                streak,
+                rarest: rarestText || undefined,
+              }).catch(() =>
                 setError("Couldn’t save your card. Please try again."),
               )
             }
@@ -263,6 +406,14 @@ function Summary({
             Save card ↓
           </button>
         </div>
+        {shareFallback && (
+          <input
+            className="share-fallback"
+            readOnly
+            onFocus={(e) => e.target.select()}
+            value={shareFallback}
+          />
+        )}
         {error && <p role="alert">{error}</p>}
         {data.shared && (
           <p className="muted-line">
@@ -274,22 +425,32 @@ function Summary({
           </p>
         )}
       </section>
-      {data.results.map((r, i) => (
-        <article key={i}>
-          <h3>{r.text}</h3>
-          <p className="muted-line">
-            You: {pick(r, r.agree)}
-            {data.friend && " · Friend: " + pick(r, data.friend[i])}
-            {r.guess >= 0 && ` · Guess ${r.guess}%`}
-          </p>
-          <Bar
-            yes={r.agree ? r.count : r.n - r.count}
-            n={r.n}
-            options={r.options}
-            guess={r.guess >= 0 ? r.guess : undefined}
-          />
-        </article>
-      ))}
+      <details className="answers-drawer">
+        <summary className="answers-toggle">
+          <span>See today’s {total} answers</span>
+          <span className="drawer-chevron" aria-hidden="true">
+            ▾
+          </span>
+        </summary>
+        <div className="answers-list">
+          {data.results.map((r, i) => (
+            <article key={i}>
+              <h3>{r.text}</h3>
+              <p className="muted-line">
+                You: {pick(r, r.agree)}
+                {data.friend && " · Friend: " + pick(r, data.friend[i])}
+                {r.guess >= 0 && ` · Guess ${r.guess}%`}
+              </p>
+              <Bar
+                yes={r.agree ? r.count : r.n - r.count}
+                n={r.n}
+                options={r.options}
+                guess={r.guess >= 0 ? r.guess : undefined}
+              />
+            </article>
+          ))}
+        </div>
+      </details>
       <FeaturedBanner />
       <AskForm
         token={token}

@@ -73,13 +73,15 @@ vi.mock("convex/react", () => ({
           predictions: guesses,
           questions,
           n: 1,
+          streak: 2,
+          invite: null,
           results: questions.map((q, i) => ({
             ...q,
             n: 1,
             count: 1,
             agree: choices[i],
             guess: guesses[i],
-            score: null,
+            score: guesses[i] >= 0 ? 92 : null,
           })),
           responses: [],
           duels: [],
@@ -119,13 +121,22 @@ it("plays today’s three with post-vote split guesses, consistent mascots, prom
     );
   }
   await screen.findByText("got any good questions?");
+  const drawer = (await screen.findByText(/See today’s 3 answers/)).closest(
+    "details",
+  );
+  expect(drawer?.hasAttribute("open")).toBe(false);
   fireEvent.click(await screen.findByText(/Challenge a friend/));
-  fireEvent.click(await screen.findByText(/Share link/));
   await waitFor(() => {
     expect(writeText).toHaveBeenCalledWith(
       expect.stringContaining("invite=invitation"),
     );
     expect(writeText).toHaveBeenCalledWith(expect.stringContaining("🌱 🐱 🌱"));
+    expect(writeText).toHaveBeenCalledWith(
+      expect.stringContaining("🟩 ⬜ ⬜ · 92/100 (telepathic)"),
+    );
+    expect(writeText).toHaveBeenCalledWith(
+      expect.stringContaining("🔥 2 day streak"),
+    );
   });
   expect(writeText).not.toHaveBeenCalledWith(
     expect.stringContaining("session"),

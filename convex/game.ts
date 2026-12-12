@@ -1,4 +1,30 @@
 export const DAY = 86400000;
+export const LAUNCH_DAY = 20799; // 2026-12-12 UTC (Day #1)
+export const dayNumber = (day: number) => Math.max(1, day - LAUNCH_DAY + 1);
+export type GuessTier = "hit" | "close" | "miss" | "none";
+export function guessTier(score: number | null): GuessTier {
+  if (score === null) return "none";
+  if (score >= 90) return "hit";
+  if (score >= 75) return "close";
+  return "miss";
+}
+export function guessEmoji(score: number | null): string {
+  const tier = guessTier(score);
+  return tier === "hit"
+    ? "🟩"
+    : tier === "close"
+      ? "🟨"
+      : tier === "miss"
+        ? "⬛"
+        : "⬜";
+}
+export function scoreRank(avgScore: number): string {
+  if (avgScore >= 90) return "telepathic";
+  if (avgScore >= 75) return "reads the room";
+  if (avgScore >= 55) return "mostly tuned in";
+  if (avgScore >= 35) return "mildly out of touch";
+  return "from another planet";
+}
 const bank = [
   `Cold pizza tastes better than reheated pizza.
 Pineapple belongs on pizza.
