@@ -9,6 +9,7 @@
  */
 
 import type * as crons from "../crons.js";
+import type * as game from "../game.js";
 import type * as referendums from "../referendums.js";
 
 import type {
@@ -19,6 +20,7 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   crons: typeof crons;
+  game: typeof game;
   referendums: typeof referendums;
 }>;
 

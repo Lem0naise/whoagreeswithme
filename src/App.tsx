@@ -1,535 +1,1051 @@
-import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { useMutation, useQuery } from "convex/react";
+import { Sketch, Player, Pair } from "./Sketch";
+import { useEffect, useState } from "react";
+import {
+  usePaginatedQuery,
+  useAction,
+  useMutation,
+  useQuery,
+} from "convex/react";
+import { ConvexError } from "convex/values";
+import type { FunctionReturnType } from "convex/server";
 import { api } from "../convex/_generated/api";
-
-function hashString(input: string): string {
-  let hash = 2166136261;
-  for (let i = 0; i < input.length; i += 1) {
-    hash ^= input.charCodeAt(i);
-    hash += (hash << 1) + (hash << 4) + (hash << 7) + (hash << 8) + (hash << 24);
-  }
-  return (hash >>> 0).toString(36);
+import { DAY, topics } from "../convex/game";
+type Options = { left: string; right: string };
+const standard = { left: "Agree", right: "Disagree" };
+function pick(q: { options?: Options }, left: boolean) {
+  return (q.options ?? standard)[left ? "left" : "right"];
 }
-
-function getOrCreateLocalIdentity(): string {
-  const keyName = "whoagreeswithme_local_identity";
-  const existing = localStorage.getItem(keyName);
-  if (existing) return existing;
-  const fingerprint = [
-    window.location.hostname,
-    navigator.userAgent,
-    navigator.language,
-    String(new Date().getTimezoneOffset()),
-    Math.random().toString(36).slice(2),
-  ].join("|");
-  const identity = `id_${hashString(fingerprint)}`;
-  localStorage.setItem(keyName, identity);
-  return identity;
-}
-
-function buildVoterKey() {
-  const identity = getOrCreateLocalIdentity();
-  const ip = localStorage.getItem("whoagreeswithme_public_ip") ?? "noip";
-  return `vk_${hashString(`${identity}|${ip}|${window.location.hostname}`)}`;
-}
-
-function fmtTime(ms: number) {
-  const totalSec = Math.max(0, Math.floor(ms / 1000));
-  const h = Math.floor(totalSec / 3600);
-  const m = Math.floor((totalSec % 3600) / 60);
-  return `${h}h ${m}m`;
-}
-
-function fmtDate(ts: number) {
-  return new Date(ts).toLocaleDateString(undefined, {
-    year: "numeric",
-    month: "short",
+const db = api.referendums;
+const date = (day: number) =>
+  new Date(day * DAY).toLocaleDateString("en-GB", {
     day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
   });
-}
-
-function useTickingNow(intervalMs = 10000) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), intervalMs);
-    return () => clearInterval(id);
-  }, [intervalMs]);
-  return now;
-}
-
-function useColorScheme() {
-  const [dark, setDark] = useState(
-    () => window.matchMedia("(prefers-color-scheme: dark)").matches
-  );
-  useEffect(() => {
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    const handler = (e: MediaQueryListEvent) => setDark(e.matches);
-    mq.addEventListener("change", handler);
-    return () => mq.removeEventListener("change", handler);
-  }, []);
-  return dark;
-}
-
-type ActiveItem = {
-  _id: string;
-  question: string;
-  closesAt: number;
-  yesCount: number;
-  noCount: number;
-  total: number;
-  yesPct: number;
-  hasVoted: boolean;
-  userChoice: "yes" | "no" | null;
-};
-
-function ReferendumSlide({
-  item,
-  now,
-  debugMode,
-  pollIndex,
-  onVote,
-  onClose,
-}: {
-  item: ActiveItem;
-  now: number;
-  debugMode: boolean;
-  pollIndex: number;
-  onVote: (id: string, choice: "yes" | "no") => void;
-  onClose: (id: string) => void;
-}) {
-  const [copied, setCopied] = useState(false);
-  const hasVoted = !debugMode && item.hasVoted;
-  const { yesPct, total, userChoice } = item;
-
-  const majorityText = (() => {
-    if (!hasVoted || userChoice === null) return null;
-    const agreedPct = Math.round(userChoice === "yes" ? yesPct : 100 - yesPct);
-    const position = agreedPct >= 50 ? "Majority" : "Minority";
-    return { agreedPct, position };
-  })();
-
-  const handleShare = async () => {
-    const base = "https://whoagreeswith.me";
-    const url = pollIndex > 0 ? `${base}?poll=${pollIndex}` : base;
-    if (navigator.share) {
-      try {
-        await navigator.share({ title: "whoagreeswith.me", text: item.question, url });
-      } catch { /* cancelled */ }
-    } else {
-      await navigator.clipboard.writeText(url);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2500);
-    }
-  };
-
-  return (
-    <div className="referendum-slide">
-      <div className="slide-inner">
-        <p className="slide-eyebrow">
-          Closes in {fmtTime(item.closesAt - now)}
-        </p>
-
-        <h2 className="slide-question">{item.question}</h2>
-
-        {!hasVoted && (
-          <>
-            <p className="pre-vote-nudge">
-              {total > 0
-                ? `${total.toLocaleString()} ${total === 1 ? "person has" : "people have"} weighed in. See where you stand.`
-                : "Be the first to weigh in."}
-            </p>
-            <div className="slide-actions">
-              <button type="button" className="vote-btn agree-btn" onClick={() => onVote(item._id, "yes")}>
-                Agree
-              </button>
-              <button type="button" className="vote-btn disagree-btn" onClick={() => onVote(item._id, "no")}>
-                Disagree
-              </button>
-            </div>
-          </>
-        )}
-
-        {hasVoted && majorityText && (
-          <div className="post-vote-block">
-            <div className="result-bar-wrap">
-              <div className="result-bar">
-                <div className="result-yes" style={{ width: `${yesPct}%` }} />
-                <div className="result-no" style={{ width: `${100 - yesPct}%` }} />
-              </div>
-              <div className="result-threshold" />
-              <div className="result-bar-labels">
-                <span className="yes-label">Agree {Math.round(yesPct)}%</span>
-                <span className="no-label">{Math.round(100 - yesPct)}% Disagree</span>
-              </div>
-            </div>
-
-            <p className="result-verdict">
-              You are in the{" "}
-              <span className={majorityText.position === "Majority" ? "verdict-majority" : "verdict-minority"}>
-                {majorityText.position}
-              </span>
-              .{" "}
-              <span className="verdict-pct">{majorityText.agreedPct}% agree with you.</span>
-            </p>
-
-            <button type="button" className="share-btn" onClick={handleShare}>
-              {copied ? "Link copied" : "Challenge a friend to disagree"}
-            </button>
-          </div>
-        )}
-
-        {debugMode && (
-          <div className="debug-bar">
-            <span className="debug-label">debug</span>
-            <button type="button" className="debug-close-btn" onClick={() => onClose(item._id)}>
-              Close poll
-            </button>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-export default function App() {
-  const [voterKey, setVoterKey] = useState(() => buildVoterKey());
-  const [debugMode, setDebugMode] = useState(() => localStorage.getItem("whoagreeswithme_debug_votes") === "on");
-  const [newQuestion, setNewQuestion] = useState("");
-  const [submitState, setSubmitState] = useState<"idle" | "ok" | "err">("idle");
-  const [submitMsg, setSubmitMsg] = useState("");
-  const [activeIdx, setActiveIdx] = useState(() => {
-    const param = new URLSearchParams(window.location.search).get("poll");
-    const n = param !== null ? parseInt(param, 10) : NaN;
-    return Number.isFinite(n) && n >= 0 ? n : 0;
-  });
-  const [historySearch, setHistorySearch] = useState("");
-  const [manualDark, setManualDark] = useState<boolean | null>(null);
-  const sysDark = useColorScheme();
-  const isDark = manualDark !== null ? manualDark : sysDark;
-
-  const tickNow = useTickingNow();
-  const historyRef = useRef<HTMLElement>(null);
-
-  const homepageData = useQuery(api.referendums.getHomepageData, { voterKey });
-  const seedStarterReferendums = useMutation(api.referendums.seedStarterReferendums);
-  const vote = useMutation(api.referendums.vote);
-  const submitQuestion = useMutation(api.referendums.submitQuestion);
-  const setDebugModeMutation = useMutation(api.referendums.setDebugMode);
-  const closeReferendum = useMutation(api.referendums.closeReferendum);
-  const approveQuestion = useMutation(api.referendums.approveQuestion);
-
-  const now = homepageData?.now ?? tickNow;
-
-  useEffect(() => { void seedStarterReferendums(); }, [seedStarterReferendums]);
-
-  useEffect(() => {
-    let alive = true;
-    const fetchIp = async () => {
-      try {
-        const r = await fetch("https://api64.ipify.org?format=json");
-        const d: { ip?: string } = await r.json();
-        if (!alive || !d.ip) return;
-        localStorage.setItem("whoagreeswithme_public_ip", d.ip);
-        setVoterKey(buildVoterKey());
-      } catch { setVoterKey(buildVoterKey()); }
-    };
-    void fetchIp();
-    return () => { alive = false; };
-  }, []);
-
-  useEffect(() => {
-    localStorage.setItem("whoagreeswithme_debug_votes", debugMode ? "on" : "off");
-    void setDebugModeMutation({ enabled: debugMode });
-  }, [debugMode, setDebugModeMutation]);
-
-  // Apply theme class to root
-  useEffect(() => {
-    document.documentElement.setAttribute("data-theme", isDark ? "dark" : "light");
-  }, [isDark]);
-
-  const activeWithStats: ActiveItem[] = useMemo(() => {
-    if (!homepageData) return [];
-    return homepageData.active.map((item) => {
-      const total = item.yesCount + item.noCount;
-      const yesPct = total === 0 ? 50 : (item.yesCount / total) * 100;
-      return { ...item, total, yesPct };
-    });
-  }, [homepageData]);
-
-  useEffect(() => {
-    if (activeIdx >= activeWithStats.length && activeWithStats.length > 0) {
-      setActiveIdx(activeWithStats.length - 1);
-    }
-  }, [activeWithStats.length, activeIdx]);
-
-  // Keep URL in sync with active poll index
-  useEffect(() => {
-    const url = new URL(window.location.href);
-    if (activeIdx === 0) {
-      url.searchParams.delete("poll");
-    } else {
-      url.searchParams.set("poll", String(activeIdx));
-    }
-    window.history.replaceState(null, "", url.toString());
-  }, [activeIdx]);
-
-  const filteredHistory = useMemo(() => {
-    if (!homepageData) return [];
-    const q = historySearch.trim().toLowerCase();
-    if (!q) return homepageData.historic;
-    return homepageData.historic.filter((item) =>
-      item.question.toLowerCase().includes(q)
-    );
-  }, [homepageData, historySearch]);
-
-  const handleVote = async (referendumId: string, choice: "yes" | "no") => {
-    const effectiveVoterKey = debugMode
-      ? `${voterKey}_dbg_${Date.now()}_${Math.random().toString(36).slice(2)}`
-      : voterKey;
-    try {
-      await vote({ referendumId: referendumId as never, choice, voterKey: effectiveVoterKey });
-    } catch (err) { console.error(err); }
-  };
-
-  const handleSubmitQuestion = async (e: FormEvent) => {
-    e.preventDefault();
-    try {
-      await submitQuestion({ text: newQuestion });
-      setNewQuestion("");
-      setSubmitState("ok");
-      setSubmitMsg("Submitted. It needs 10 approvals to go live.");
-      setTimeout(() => setSubmitState("idle"), 4000);
-    } catch (err) {
-      setSubmitState("err");
-      setSubmitMsg(err instanceof Error ? err.message : "Could not submit question.");
-      setTimeout(() => setSubmitState("idle"), 4000);
-    }
-  };
-
-  const handleCloseReferendum = async (referendumId: string) => {
-    try {
-      await closeReferendum({ referendumId: referendumId as never });
-    } catch (err) { console.error(err); }
-  };
-
-  const handleApproveQuestion = async (questionId: string) => {
-    const effectiveVoterKey = debugMode
-      ? `${voterKey}_dbg_${Date.now()}_${Math.random().toString(36).slice(2)}`
-      : voterKey;
-    try {
-      await approveQuestion({
-        questionId: questionId as never,
-        voterKey: effectiveVoterKey,
-        debug: debugMode || undefined,
-      });
-    } catch (err) { console.error(err); }
-  };
-
-  const scrollToHistory = () => {
-    historyRef.current?.scrollIntoView({ behavior: "smooth" });
-  };
-
-  if (!homepageData) {
-    return (
-      <div className="loading-screen">
-        <div className="loading-wordmark">whoagreeswith.me</div>
-        <div className="loading-dot-row">
-          <span /><span /><span />
-        </div>
-      </div>
-    );
-  }
-
-  const currentItem = activeWithStats[activeIdx] ?? null;
-
+const pct = (n: number, d: number) =>
+  d ? Math.round((n * 100) / d) + "%" : "—";
+const clock = (ms: number) =>
+  new Date(Math.max(0, ms)).toISOString().slice(11, 19);
+const params = new URLSearchParams(location.search);
+const invite = params.get("invite") || undefined;
+const poll = params.get("poll") || "";
+const page = poll ? "Community" : params.get("page") || "Daily";
+const today = () => Math.floor(Date.now() / DAY);
+const message = (e: unknown) =>
+  e instanceof ConvexError
+    ? String(e.data)
+    : "Connection failed. Please try again.";
+let creating: Promise<string> | undefined;
+function Share({ url, text }: { url: string; text: string }) {
+  const [status, set] = useState("");
   return (
     <>
-      <div className="hero-viewport">
-        <nav className="top-nav">
-          <span className="wordmark">whoagreeswith.me</span>
-          <div className="nav-right">
-            <button type="button" className="nav-ghost-btn" onClick={scrollToHistory}>
-              Past results
-            </button>
-            <button
-              type="button"
-              className="theme-toggle"
-              onClick={() => setManualDark(!isDark)}
-              aria-label="Toggle colour scheme"
-            >
-              {isDark ? "Light" : "Dark"}
-            </button>
-            <label className="debug-toggle">
-              <input type="checkbox" checked={debugMode} onChange={(e) => setDebugMode(e.target.checked)} />
-              <span>Debug</span>
-            </label>
-          </div>
-        </nav>
-
-        <div className="hero-body">
-          <div className="referendum-area">
-            {activeWithStats.length === 0 ? (
-              <div className="empty-state">
-                <p className="empty-title">No live referendums right now.</p>
-                <p className="empty-sub">Ask something below to get started.</p>
-              </div>
-            ) : (
-              <>
-                {activeWithStats.length > 1 && (
-                  <div className="dot-nav">
-                    {activeWithStats.map((_, i) => (
-                      <button
-                        key={i}
-                        type="button"
-                        className={`dot${i === activeIdx ? " active" : ""}`}
-                        onClick={() => setActiveIdx(i)}
-                        aria-label={`Referendum ${i + 1}`}
-                      />
-                    ))}
-                  </div>
-                )}
-                <div className="slide-nav-row">
-                  {activeWithStats.length > 1 ? (
-                    <button
-                      type="button"
-                      className="slide-arrow-btn"
-                      onClick={() => setActiveIdx((i) => (i - 1 + activeWithStats.length) % activeWithStats.length)}
-                      aria-label="Previous poll"
-                    >
-                      ‹
-                    </button>
-                  ) : (
-                    <span className="slide-arrow-spacer" />
-                  )}
-                  {currentItem && (
-                    <ReferendumSlide
-                      key={currentItem._id}
-                      item={currentItem}
-                      now={now}
-                      debugMode={debugMode}
-                      pollIndex={activeIdx}
-                      onVote={handleVote}
-                      onClose={handleCloseReferendum}
-                    />
-                  )}
-                  {activeWithStats.length > 1 ? (
-                    <button
-                      type="button"
-                      className="slide-arrow-btn"
-                      onClick={() => setActiveIdx((i) => (i + 1) % activeWithStats.length)}
-                      aria-label="Next poll"
-                    >
-                      ›
-                    </button>
-                  ) : (
-                    <span className="slide-arrow-spacer" />
-                  )}
-                </div>
-              </>
-            )}
-          </div>
-
-          {homepageData.upcoming.length > 0 && (
-            <aside className="queue-panel">
-              <h3 className="queue-heading">Up next</h3>
-              <p className="queue-sub">
-                {homepageData.approvalsToPromote} approvals needed to go live
-              </p>
-              <ul className="queue-list">
-                {homepageData.upcoming.map((item) => {
-                  const pct = Math.round((item.approvalCount / homepageData.approvalsToPromote) * 100);
-                  const canApprove = !item.approvedByMe || debugMode;
-                  return (
-                    <li key={item._id} className="queue-item">
-                      <p className="queue-item-text">{item.text}</p>
-                      <div className="queue-item-footer">
-                        <div className="queue-progress-wrap">
-                          <div className="queue-progress-bar">
-                            <div className="queue-progress-fill" style={{ width: `${pct}%` }} />
-                          </div>
-                          <span className="queue-count">
-                            {item.approvalCount}/{homepageData.approvalsToPromote}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          className={`queue-approve-btn${item.approvedByMe && !debugMode ? " approved" : ""}`}
-                          disabled={!canApprove}
-                          onClick={() => handleApproveQuestion(item._id)}
-                        >
-                          {item.approvedByMe && !debugMode ? "Approved" : "Approve"}
-                        </button>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            </aside>
-          )}
-        </div>
-
-        <div className="submit-dock">
-          <form className="submit-form" onSubmit={handleSubmitQuestion}>
-            <input
-              className="submit-input"
-              value={newQuestion}
-              onChange={(e) => setNewQuestion(e.target.value)}
-              placeholder="Ask the world a question..."
-              maxLength={180}
-              required
-            />
-            <button type="submit" className="submit-btn">Ask</button>
-          </form>
-          {submitState !== "idle" && (
-            <p className={`submit-feedback ${submitState}`}>{submitMsg}</p>
-          )}
-        </div>
-      </div>
-
-      <section className="history-section" ref={historyRef}>
-        <div className="history-header">
-          <h2 className="history-heading">Past referendums</h2>
-          <input
-            className="history-search"
-            type="search"
-            placeholder="Search past referendums..."
-            value={historySearch}
-            onChange={(e) => setHistorySearch(e.target.value)}
+      <button
+        className="primary"
+        onClick={async () => {
+          try {
+            if (navigator.share) await navigator.share({ text, url });
+            else {
+              await navigator.clipboard.writeText(text + " " + url);
+              set("Copied!");
+            }
+          } catch (e) {
+            if (!(e instanceof Error && e.name === "AbortError")) set(url);
+          }
+        }}
+      >
+        {status === "Copied!" ? status : "Share link ↗"}
+      </button>
+      {status === url && (
+        <input readOnly onFocus={(e) => e.target.select()} value={url} />
+      )}
+    </>
+  );
+}
+async function download(
+  day: number,
+  choices: boolean[],
+  questions: Board["questions"],
+  common?: number,
+) {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 1080;
+  const c = canvas.getContext("2d")!;
+  const art = await Promise.all(
+    ["pip", "moss"].map(async (name) => {
+      const img = new Image();
+      img.src = "/assets/" + name + ".svg";
+      await img.decode();
+      return img;
+    }),
+  );
+  await document.fonts.ready;
+  c.fillStyle = "#271f2d";
+  c.fillRect(0, 0, 1080, 1080);
+  c.fillStyle = "#3a2e42";
+  c.fillRect(54, 54, 972, 972);
+  c.fillStyle = "#514057";
+  for (let y = 100; y < 1020; y += 54) c.fillRect(54, y, 972, 1);
+  c.textAlign = "center";
+  c.fillStyle = "#ffda90";
+  c.font = "700 70px Caveat";
+  c.fillText("who agrees with me?", 540, 175);
+  c.fillStyle = "#fff1df";
+  c.font = '88px "Patrick Hand"';
+  c.fillText(
+    common === undefined ? "how alike are we?" : common * 20 + "% compatible",
+    540,
+    340,
+  );
+  art.forEach((img, i) => c.drawImage(img, 245 + i * 340, 375, 250, 204));
+  c.fillStyle = "#edabb2";
+  c.fillText("♡", 540, 508);
+  choices.forEach((v, i) => {
+    c.fillStyle = v ? "#b7dba8" : "#edabb2";
+    c.beginPath();
+    c.arc(200 + i * 170, 705, 65, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = "#33273c";
+    c.font = '44px "Patrick Hand"';
+    c.fillText(pick(questions[i], v), 200 + i * 170, 720, 115);
+  });
+  c.fillStyle = "#ffefdd";
+  c.font = '42px "Patrick Hand"';
+  c.fillText("my five · " + date(day), 540, 870);
+  c.fillText(location.host, 540, 958);
+  const a = document.createElement("a");
+  a.download = "daily-five-" + day + ".png";
+  a.href = canvas.toDataURL();
+  a.click();
+}
+type Board = NonNullable<FunctionReturnType<typeof db.board>>;
+function Summary({
+  data,
+  day,
+  token,
+}: {
+  data: Board;
+  day: number;
+  token: string;
+}) {
+  const share = useMutation(db.share);
+  const [link, setLink] = useState(""),
+    [error, setError] = useState("");
+  const common = data.friend?.filter((v, i) => v === data.choices[i]).length;
+  const duel = data.duels;
+  const scores = data.results.flatMap((r) =>
+    r.score === null ? [] : [r.score],
+  );
+  const rare = data.results.reduce((a, b) => (a.count < b.count ? a : b));
+  return (
+    <main>
+      <Pair />
+      <p className="label">today’s five · {date(day)}</p>
+      <h1>
+        {common !== undefined
+          ? "You agree on " + common + " of 5."
+          : data.n < 2
+            ? "that’s all five!"
+            : data.results.filter((r) => r.count * 2 > r.n).length +
+              "/5 with the majority"}
+      </h1>
+      {data.myCode && <small>Friend code · {data.myCode}</small>}
+      <p>
+        {data.n} finished · {day === today() ? "live" : "final"}
+      </p>
+      {duel.length > 0 && (
+        <p>
+          Prediction duel · You{" "}
+          {Math.round(duel.reduce((n, x) => n + x.mine, 0) / duel.length)} vs
+          friend{" "}
+          {Math.round(duel.reduce((n, x) => n + x.theirs, 0) / duel.length)} out
+          of 100 on {duel.length} shared guesses
+        </p>
+      )}
+      {scores.length > 0 && (
+        <p>
+          Prediction score ·{" "}
+          {Math.round(scores.reduce((a, b) => a + b, 0) / scores.length)}/100
+          across {scores.length} guesses
+        </p>
+      )}
+      {data.n >= 5 && (
+        <p>
+          Rarest pick · {pct(rare.count, rare.n)} picked “
+          {pick(rare, rare.agree)}” · {rare.text}
+        </p>
+      )}
+      <section className="panel accent">
+        <p>
+          Friends see your picks and scores after playing. Link lasts 30 days.
+        </p>
+        {link ? (
+          <Share
+            text="I played the daily five. How many will we agree on?"
+            url={link}
           />
-        </div>
-
-        {filteredHistory.length === 0 ? (
-          <p className="history-empty">
-            {historySearch ? "No results match your search." : "No past referendums yet."}
-          </p>
         ) : (
-          <div className="history-grid">
-            {filteredHistory.map((item) => {
-              const total = item.yesCount + item.noCount;
-              const yesPct = total === 0 ? 0 : Math.round((item.yesCount / total) * 100);
-              const resolved = yesPct >= 50 ? "yes" : "no";
-              return (
-                <div key={item._id} className={`history-card resolved-${resolved}`}>
-                  <div className="history-card-top">
-                    <span className={`history-verdict verdict-${resolved}`}>
-                      {resolved === "yes" ? "Agreed" : "Disagreed"}
-                    </span>
-                    <span className="history-date">{fmtDate(item.closesAt)}</span>
-                  </div>
-                  <p className="history-question">{item.question}</p>
-                  <div className="history-bar">
-                    <div className="history-yes" style={{ width: `${yesPct}%` }} />
-                    <div className="history-no" style={{ width: `${100 - yesPct}%` }} />
-                  </div>
-                  <p className="history-stats">
-                    {yesPct}% agree &middot; {total.toLocaleString()} votes
-                  </p>
-                </div>
-              );
-            })}
-          </div>
+          <button
+            className="primary"
+            onClick={async () => {
+              try {
+                setLink(
+                  location.origin +
+                    "/?day=" +
+                    day +
+                    "&invite=" +
+                    (await share({ token, day })),
+                );
+              } catch (e) {
+                setError(message(e));
+              }
+            }}
+          >
+            Create friend challenge ↗
+          </button>
+        )}{" "}
+        <button
+          onClick={() =>
+            download(day, data.choices, data.questions, common).catch(() =>
+              setError("Couldn’t save your card. Please try again."),
+            )
+          }
+        >
+          Save my card ↓
+        </button>
+        {error && <p role="alert">{error}</p>}
+        {data.shared && (
+          <p>
+            Friend matches ·{" "}
+            {data.responses.length
+              ? data.responses
+                  .map((n) => n.name + " · " + n.score * 20 + "%")
+                  .join(" · ")
+              : "Waiting for friends"}
+          </p>
         )}
       </section>
+      {data.results.map((r, i) => (
+        <article key={i}>
+          <h3>{r.text}</h3>
+          <p>
+            You · {pick(r, r.agree)}{" "}
+            {data.friend && " / Friend · " + pick(r, data.friend[i])}
+          </p>
+          <Bar
+            yes={r.agree ? r.count : r.n - r.count}
+            n={r.n}
+            options={r.options}
+          />
+          {r.guess >= 0 && (
+            <p>
+              Guess · {r.guess}% {pick(r, true)} ·{" "}
+              {r.score === null ? "Waiting for more players" : r.score + "/100"}
+            </p>
+          )}
+        </article>
+      ))}
+      <Comeback token={token} />
+      <a href={day === today() ? "?page=Profile" : "/"}>
+        {day === today() ? "See my opinion profile" : "Play today’s five"} →
+      </a>
+    </main>
+  );
+}
+function Daily({ token, now }: { token: string; now: number }) {
+  const day = invite ? Number(params.get("day")) : Math.floor(now / DAY);
+  const enter = useMutation(db.enter),
+    answer = useMutation(db.answer);
+  const [error, setError] = useState(""),
+    [busy, setBusy] = useState(false),
+    [guess, setGuess] = useState<number | null>(null);
+  const [reveal, show] = useState(-1);
+  const [accepted, accept] = useState(!invite);
+  const valid = Number.isInteger(day) && day > 0 && day <= today();
+  const data = useQuery(
+    db.board,
+    valid && accepted ? { token, day, invite } : "skip",
+  );
+  useEffect(() => {
+    if (valid && accepted)
+      void enter({ token, day, invite }).catch((e) => setError(message(e)));
+  }, [token, day, valid, enter, accepted]);
+  if (!valid || (error && !data))
+    return (
+      <main>
+        <p role="alert">{error || "Invalid challenge."}</p>
+        <a href="/">Play today →</a>
+      </main>
+    );
+  if (!accepted)
+    return (
+      <main>
+        <p className="label">Friend challenge · {date(day)}</p>
+        <Pair />
+        <h1>how many will you agree on?</h1>
+        <p>
+          Your friend sees your match and player code. Existing picks carry
+          over.
+        </p>
+        <button className="primary" onClick={() => accept(true)}>
+          Compare with my friend →
+        </button>{" "}
+        <a href="/">Play solo</a>
+      </main>
+    );
+  if (!data) return <main>Dealing today’s five…</main>;
+  const i = data.choices.length;
+  if (i === 5) return <Summary {...{ token, day, data }} />;
+  const question = data.questions[i];
+  const left = pick(question, true),
+    right = pick(question, false);
+  const mascot = (day + i * 2 + Math.floor(i / 3)) % 6;
+  const last = data.answers[i - 1];
+  const revealing = !!last && reveal === i - 1;
+  const progress = revealing ? i - 1 : i;
+
+  async function vote(agree: boolean) {
+    setBusy(true);
+    setError("");
+    try {
+      await answer({ token, day, index: i, agree, prediction: guess ?? -1 });
+      show(i);
+      setGuess(null);
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <main className="daily">
+      <div className="dateline">
+        {invite ? "friend challenge" : "today’s five"} <span>·</span>{" "}
+        {date(day)}
+      </div>
+      <div className="track" aria-label={`question ${progress + 1} of 5`}>
+        {data.questions.map((_, j) => (
+          <div
+            key={j}
+            className={
+              !revealing && progress === j
+                ? "current"
+                : j >= i
+                  ? ""
+                  : data.choices[j]
+                    ? "lime"
+                    : "purple"
+            }
+          >
+            {!revealing && progress === j ? j + 1 : j < i ? "●" : ""}
+          </div>
+        ))}
+      </div>
+      {revealing ? (
+        <section className="card reveal" aria-live="polite">
+          <div className="tape" aria-hidden="true" />
+          {i === 3 && !invite ? (
+            <>
+              <h2>your three picks</h2>
+              {data.answers.map((a, j) => {
+                const n = a.yesCount + a.noCount;
+                const matches = data.choices[j] ? a.yesCount : a.noCount;
+                return (
+                  <article key={a.id}>
+                    <a href={"?poll=" + a.id}>{a.question}</a>
+                    <div className="row">
+                      <strong>{pick(a, data.choices[j])}</strong>
+                      <small>
+                        {n > 1
+                          ? pct(matches, n) + " picked this"
+                          : "First vote"}
+                      </small>
+                    </div>
+                  </article>
+                );
+              })}
+              <div className="checkpoint">
+                <a href="?page=Explore">Explore polls</a>
+                <button className="primary" onClick={() => show(-1)}>
+                  Two more to compare →
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <small>All votes · {last.yesCount + last.noCount}</small>
+              <h1>{last.question}</h1>
+              <Bar
+                yes={last.yesCount}
+                n={last.yesCount + last.noCount}
+                options={last.options}
+              />
+              <div className="checkpoint">
+                <a href={"?poll=" + last.id}>View poll</a>
+                <button className="primary" onClick={() => show(-1)}>
+                  Next →
+                </button>
+              </div>
+            </>
+          )}
+        </section>
+      ) : (
+        <section className="card" key={i}>
+          <div className="tape" aria-hidden="true" />
+          <div className="topic">
+            <Sketch name={question.topic} />
+            {question.topic}
+          </div>
+          <h1 aria-live="polite">{question.text}</h1>
+          <div className="actions">
+            <button disabled={busy} className="lime" onClick={() => vote(true)}>
+              <Player index={mascot} />
+              {left}
+            </button>
+            <button
+              disabled={busy}
+              className="purple"
+              onClick={() => vote(false)}
+            >
+              <Player index={(mascot + 1) % 6} />
+              {right}
+            </button>
+          </div>
+          <details key={i + "guess"}>
+            <summary>
+              {guess === null ? "Predict the split" : guess + "% " + left}
+            </summary>
+            <p>How many will pick “{left}”?</p>
+            <div className="row">
+              <input
+                aria-label={"Percent picking " + left}
+                type="range"
+                value={guess ?? 50}
+                onChange={(e) => setGuess(+e.target.value)}
+              />
+              <button onClick={() => setGuess(guess === null ? 50 : null)}>
+                {guess === null ? "Pick 50%" : "Skip"}
+              </button>
+            </div>
+          </details>
+          {error && <p role="alert">{error}</p>}
+        </section>
+      )}
+      <p className="timer">
+        {day === today()
+          ? "refreshes in " + clock((day + 1) * DAY - now)
+          : "Catch-up game · unranked"}
+      </p>
+      {!invite && <Comeback token={token} />}
+    </main>
+  );
+}
+function Bar({
+  yes,
+  n,
+  options = standard,
+}: {
+  yes: number;
+  n: number;
+  options?: Options;
+}) {
+  return n ? (
+    <>
+      <div className="bar">
+        <div style={{ width: (100 * yes) / n + "%" }} />
+      </div>
+      <div className="row">
+        <span>
+          {options.left} {pct(yes, n)} ({yes})
+        </span>
+        <span>
+          {options.right} {pct(n - yes, n)} ({n - yes})
+        </span>
+      </div>
+    </>
+  ) : (
+    <p>No votes yet</p>
+  );
+}
+function FriendName({ name }: { name: string }) {
+  const [label, set] = useState(() => localStorage.getItem(name) || "");
+  return (
+    <input
+      aria-label={"Private nickname for " + name}
+      placeholder={name}
+      maxLength={30}
+      value={label}
+      onChange={(e) => {
+        set(e.target.value);
+        localStorage.setItem(name, e.target.value);
+      }}
+    />
+  );
+}
+function Profile({ token }: { token: string }) {
+  const profile = useQuery(db.profile, { token });
+  const days = profile?.days;
+  if (!days) return <main>Loading profile…</main>;
+  const friends = new Map<string, number[]>();
+  profile?.matches.forEach((m) =>
+    friends.set(m.name, [...(friends.get(m.name) || []), m.score]),
+  );
+  const ranking = Array.from(friends, ([name, values]) => ({
+    name,
+    games: values.length,
+    score: values.reduce((a, b) => a + b, 0) / (5 * values.length),
+  })).sort((a, b) => b.score - a.score);
+  const all = days.flatMap((d) => d.results),
+    decided = all.filter((r) => r.n >= 2 && r.count * 2 !== r.n);
+  const rare = all
+    .filter((r) => r.n >= 5)
+    .sort((a, b) => a.count / a.n - b.count / b.n)[0];
+  const majority = decided.filter((r) => r.count * 2 > r.n).length;
+  let streak = 0,
+    best = 0,
+    run = 0;
+  days.forEach(({ day }, i) => {
+    run = i && days[i - 1].day === day + 1 ? run + 1 : 1;
+    best = Math.max(run, best);
+    if (days[0].day >= today() - 1 && days[0].day - day === i) streak++;
+  });
+  const scores = all.flatMap((r) => (r.score === null ? [] : [r.score]));
+  return (
+    <main>
+      <p className="label">my journal</p>
+      <h1 className="stamp">
+        {decided.length < 5
+          ? "still figuring you out…"
+          : majority / decided.length < 0.4
+            ? "proudly difficult"
+            : majority / decided.length > 0.7
+              ? "surprisingly normal"
+              : "impossible to predict"}
+      </h1>
+      <p>Last 90 rounds · ties and solo votes excluded.</p>
+      {rare && (
+        <p>
+          Rarest opinion · {pct(rare.count, rare.n)} picked “
+          {pick(rare, rare.agree)}” · {rare.text}
+        </p>
+      )}
+      <section className="panel accent">
+        <div className="row">
+          <strong>{all.length} opinions</strong>
+          <strong>{streak} day streak</strong>
+          <strong>Best {best}</strong>
+        </div>
+        <div className="week">
+          {Array.from({ length: 7 }, (_, i) => today() - 6 + i).map((d) => (
+            <span title={date(d)} key={d}>
+              {days.some((item) => item.day === d) ? "✓" : "·"}
+            </span>
+          ))}
+        </div>
+        <h2>{pct(majority, decided.length)} with the majority</h2>
+        <p>
+          Prediction score ·{" "}
+          {scores.length
+            ? Math.round(scores.reduce((a, b) => a + b) / scores.length) +
+              "/100"
+            : "No scored guesses yet"}
+        </p>
+      </section>
+      {topics.map((t) => {
+        const items = decided.filter((r) => r.topic === t);
+        return (
+          <article className="row" key={t}>
+            {t}
+            <strong>
+              {pct(items.filter((r) => r.count * 2 > r.n).length, items.length)}
+            </strong>
+          </article>
+        );
+      })}
+      <h2>Friend compatibility</h2>
+      <p>Last 300 matches · nicknames stay here.</p>
+      {ranking.length ? (
+        ranking.map((f) => (
+          <article key={f.name} className="row">
+            <FriendName name={f.name} />
+            <strong style={{ whiteSpace: "nowrap" }}>
+              {f.games} × 5 · {pct(f.score, 1)} match
+            </strong>
+          </article>
+        ))
+      ) : (
+        <p>Share a round to compare.</p>
+      )}
+      <h2>dear diary…</h2>
+      {days.map((d) => (
+        <article key={d.day}>
+          <strong>{date(d.day)}</strong>
+          {d.results.map((r) => (
+            <p key={r.text}>
+              {r.text} · {pick(r, r.agree)} · {pct(r.count, r.n)} matched
+            </p>
+          ))}
+        </article>
+      ))}
+      <a href="/">Today's five →</a>
+    </main>
+  );
+}
+function Trends() {
+  const rows = useQuery(db.trends, {});
+  const [key, set] = useState("");
+  const selected = rows?.find((r) => r.text === key) ?? rows?.[0];
+  if (!selected) return null;
+  return (
+    <section className="panel">
+      <h2>Opinion over time</h2>
+      <select
+        style={{ maxWidth: "100%" }}
+        aria-label="Statement trend"
+        value={selected.text}
+        onChange={(e) => set(e.target.value)}
+      >
+        {rows?.map((r) => (
+          <option key={r.text}>{r.text}</option>
+        ))}
+      </select>
+
+      {selected.points.map((p) => (
+        <div key={p.day}>
+          <strong>{date(p.day)}</strong>
+          <Bar yes={p.yes} n={p.n} options={selected.options} />
+        </div>
+      ))}
+    </section>
+  );
+}
+type Poll = FunctionReturnType<typeof db.archive>["page"][number];
+function PollRow({ a, token }: { a: Poll; token: string }) {
+  const vote = useMutation(db.vote);
+  const [error, set] = useState(""),
+    [busy, lock] = useState(false);
+  const n = a.yesCount + a.noCount;
+  const labels = a.options ?? standard;
+  async function cast(choice: "yes" | "no") {
+    lock(true);
+    set("");
+    try {
+      await vote({ token, id: a._id, choice });
+    } catch (e) {
+      set(message(e));
+    } finally {
+      lock(false);
+    }
+  }
+  return (
+    <article className="poll">
+      <small>
+        {a.topic ?? "Community"} · {n} {n === 1 ? "vote" : "votes"}
+        {n > 0 &&
+          " · " +
+            (a.yesCount === a.noCount
+              ? "Tie"
+              : pick(a, a.yesCount > a.noCount) + " leads")}
+      </small>
+      <h3>
+        <a href={"?poll=" + a._id}>{a.question}</a>
+      </h3>
+      <Bar yes={a.yesCount} n={n} options={labels} />
+      {a.mine ? (
+        <p className="mine">You picked {pick(a, a.mine === "yes")}</p>
+      ) : (
+        <div className="actions">
+          <button className="lime" disabled={busy} onClick={() => cast("yes")}>
+            {labels.left}
+          </button>
+          <button className="purple" disabled={busy} onClick={() => cast("no")}>
+            {labels.right}
+          </button>
+        </div>
+      )}
+      {error && <p role="alert">{error}</p>}
+    </article>
+  );
+}
+function Comeback({ token }: { token: string }) {
+  const a = useQuery(db.comeback, { token }),
+    featured = useQuery(db.promoted, { token });
+  if (!a && !featured) return null;
+  return (
+    <section className="returning">
+      {a && (
+        <>
+          <h2>back in the spotlight</h2>
+          <PollRow a={a} token={token} />
+        </>
+      )}
+      {featured && (
+        <>
+          <h2>community pick</h2>
+          <PollRow a={featured} token={token} />
+        </>
+      )}
+    </section>
+  );
+}
+function Explore({ token }: { token: string }) {
+  const [term, set] = useState(""),
+    [popular, sort] = useState(true),
+    [daily, toggle] = useState(false);
+  const { results, status, loadMore } = usePaginatedQuery(
+    db.archive,
+    { token, term, popular },
+    { initialNumItems: 12 },
+  );
+  return (
+    <main>
+      <h1>explore</h1>
+      <div className="tabs">
+        <button aria-pressed={!daily} onClick={() => toggle(false)}>
+          All polls
+        </button>
+        <button aria-pressed={daily} onClick={() => toggle(true)}>
+          Daily results
+        </button>
+      </div>
+      {daily ? (
+        <DailyArchive />
+      ) : (
+        <>
+          <input
+            type="search"
+            aria-label="Search all polls"
+            placeholder="Search all polls…"
+            maxLength={80}
+            value={term}
+            onChange={(e) => set(e.target.value)}
+          />
+          {!term.trim() && (
+            <div className="tabs">
+              <button aria-pressed={popular} onClick={() => sort(true)}>
+                Most votes
+              </button>
+              <button aria-pressed={!popular} onClick={() => sort(false)}>
+                Latest
+              </button>
+            </div>
+          )}
+          {results.map((a) => (
+            <PollRow key={a._id} a={a} token={token} />
+          ))}
+          {status === "Exhausted" && !results.length && <p>No polls found.</p>}
+          {status === "CanLoadMore" ? (
+            <button onClick={() => loadMore(12)}>More polls ↓</button>
+          ) : (
+            status.startsWith("Loading") && <p>Loading…</p>
+          )}
+        </>
+      )}
+    </main>
+  );
+}
+
+function DailyArchive() {
+  const [before, set] = useState(today());
+  const rows = useQuery(db.explore, { before });
+  const [sort, choose] = useState(false);
+  const [topic, select] = useState("All");
+  return (
+    <section>
+      <small>Finished rounds only · scores freeze at midnight UTC</small>
+      <Trends />
+      <select
+        aria-label="Filter results by category"
+        value={topic}
+        onChange={(e) => select(e.target.value)}
+      >
+        {["All", ...topics].map((t) => (
+          <option key={t}>{t}</option>
+        ))}
+      </select>{" "}
+      <button onClick={() => choose(!sort)}>
+        {sort ? "Show in order" : "Most divisive first"}
+      </button>
+      {rows?.length === 0 && (
+        <p>No older games yet. Results appear after midnight UTC.</p>
+      )}
+      {rows?.map((r) => (
+        <section key={r.day}>
+          <h2>
+            {date(r.day)} · {r.n} players
+          </h2>
+          {r.insight && (
+            <aside className="panel accent">
+              Players who agreed with “{r.questions[0].text}” were{" "}
+              {Math.abs(r.insight.difference)} percentage points{" "}
+              {r.insight.difference > 0 ? "more" : "less"} likely to agree with
+              “{r.questions[4].text}” than those who disagreed.{" "}
+              <p>
+                {r.insight.x}/{r.insight.a} vs {r.insight.y}/{r.insight.b} ·
+                approximate 99% margin ±{r.insight.margin} points. Association
+                only.
+              </p>
+            </aside>
+          )}
+          {r.questions
+            .map((q, i) => ({ ...q, yes: r.yes[i], guess: r.guesses[i] }))
+            .filter((q) => topic === "All" || topic === q.topic)
+            .sort((a, b) =>
+              sort ? Math.abs(a.yes - r.n / 2) - Math.abs(b.yes - r.n / 2) : 0,
+            )
+            .map((q) => (
+              <article key={q.text}>
+                <h3>{q.text}</h3>
+                <Bar yes={q.yes} n={r.n} options={q.options} />
+                {q.guess !== null && (
+                  <p>
+                    Average guess · {q.guess}% {pick(q, true)} (
+                    {Math.abs(q.guess - Math.round((100 * q.yes) / r.n))} points
+                    off)
+                  </p>
+                )}
+              </article>
+            ))}
+        </section>
+      ))}
+      {rows?.length === 7 && (
+        <button onClick={() => set(rows[6].day)}>Older games →</button>
+      )}{" "}
+      {before !== today() && (
+        <button onClick={() => set(today())}>Latest</button>
+      )}
+    </section>
+  );
+}
+function Community({ token }: { token: string }) {
+  const before = Number.MAX_SAFE_INTEGER;
+  const [custom, toggle] = useState(false),
+    [left, setLeft] = useState(""),
+    [right, setRight] = useState(""),
+    [text, set] = useState(""),
+    [status, notify] = useState("");
+  const data = useQuery(db.community, { token, poll, before });
+  const submit = useMutation(db.submitQuestion),
+    approve = useMutation(db.approveQuestion);
+  async function run(fn: () => Promise<unknown>, msg = "") {
+    try {
+      await fn();
+      notify(msg);
+      if (msg) {
+        set("");
+        setLeft("");
+        setRight("");
+        toggle(false);
+      }
+    } catch (e) {
+      notify(message(e));
+    }
+  }
+  return (
+    <main>
+      <h1>{poll ? "poll" : "community"}</h1>
+      {status && (
+        <p role="status" className="notice">
+          {status}
+        </p>
+      )}
+      {data?.live.length === 0 && (
+        <p>
+          {poll ? "Poll unavailable." : "No live polls yet. Suggest one below."}
+        </p>
+      )}
+      {data?.live.map((a) => (
+        <section key={a._id}>
+          <PollRow a={a} token={token} />
+          <Share text={a.question} url={location.origin + "/?poll=" + a._id} />
+        </section>
+      ))}
+      {poll ? (
+        <p>
+          <a href="?page=Explore">All polls →</a>
+        </p>
+      ) : (
+        <>
+          {!!data?.pending.length && (
+            <>
+              <h2>Up next</h2>
+              <small>10 votes in 7 days to feature</small>
+            </>
+          )}
+          {data?.pending.map((a) => (
+            <article key={a._id}>
+              <h3>{a.text}</h3>
+              {a.yesCount + a.noCount}/10 ·{" "}
+              {a.mine ? (
+                "Voted"
+              ) : (
+                <div className="actions">
+                  {(["yes", "no"] as const).map((choice) => (
+                    <button
+                      key={choice}
+                      className={choice === "yes" ? "lime" : "purple"}
+                      onClick={() =>
+                        run(() => approve({ token, id: a._id, choice }))
+                      }
+                    >
+                      {pick(a, choice === "yes")}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </article>
+          ))}
+          <form
+            className="panel"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void run(
+                () =>
+                  submit({
+                    token,
+                    text,
+                    options: custom ? { left, right } : undefined,
+                  }),
+                "Sent for review.",
+              );
+            }}
+          >
+            <h2>ask a question</h2>
+            <input
+              aria-label="Your question"
+              required
+              minLength={8}
+              maxLength={160}
+              value={text}
+              placeholder={
+                custom
+                  ? "How do you like your pizza?"
+                  : "Cold pizza beats hot pizza."
+              }
+              onChange={(e) => set(e.target.value)}
+            />
+            <label className="custom">
+              <input
+                type="checkbox"
+                checked={custom}
+                onChange={(e) => toggle(e.target.checked)}
+              />{" "}
+              Custom answers
+            </label>
+            {custom && (
+              <div className="row">
+                <input
+                  required
+                  aria-label="First answer"
+                  placeholder="Cold"
+                  maxLength={18}
+                  value={left}
+                  onChange={(e) => setLeft(e.target.value)}
+                />
+                <input
+                  required
+                  aria-label="Second answer"
+                  placeholder="Hot"
+                  maxLength={18}
+                  value={right}
+                  onChange={(e) => setRight(e.target.value)}
+                />
+              </div>
+            )}
+            <button className="primary">Submit for review</button>
+          </form>
+        </>
+      )}
+    </main>
+  );
+}
+export default function App() {
+  const [light, setLight] = useState(() => {
+    try {
+      return localStorage.getItem("journal.theme") === "light";
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    document.documentElement.dataset.theme = light ? "light" : "dark";
+    try {
+      localStorage.setItem("journal.theme", light ? "light" : "dark");
+    } catch {
+      /* Session error is displayed below. */
+    }
+  }, [light]);
+  const create = useAction(db.session);
+  const [token, set] = useState(""),
+    [error, report] = useState(""),
+    [now, tick] = useState(Date.now());
+  useEffect(() => {
+    const id = setInterval(() => tick(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  useEffect(() => {
+    async function start() {
+      try {
+        const key = "daily.session";
+        const t =
+          localStorage.getItem(key) || (await (creating ??= create({})));
+        localStorage.setItem(key, t);
+        set(t);
+      } catch (e) {
+        report(message(e));
+      }
+    }
+    void start();
+  }, [create]);
+  return (
+    <>
+      <div className="stars" aria-hidden="true">
+        {["✧", "✦", "✧", "✧", "✦", "✧", "✧", "✦"].map((v, i) => (
+          <i key={i}>{v}</i>
+        ))}
+      </div>
+      <header>
+        <a className="brand" href="/" aria-label="whoagreeswith.me">
+          who agrees with <span>me?</span>
+        </a>
+        <button
+          className="theme"
+          aria-label={light ? "Use dark theme" : "Use light theme"}
+          onClick={() => setLight(!light)}
+        >
+          <Sketch name={light ? "Lifestyle" : "sun"} />
+        </button>
+      </header>
+      {error ? (
+        <main role="alert">
+          {error} <a href="/">Retry</a>
+        </main>
+      ) : !token ? (
+        <main>Getting ready…</main>
+      ) : page === "Community" ? (
+        <Community token={token} />
+      ) : page === "Profile" ? (
+        <Profile token={token} />
+      ) : page === "Explore" ? (
+        <Explore token={token} key={Math.floor(now / DAY)} />
+      ) : (
+        <Daily key={Math.floor(now / DAY)} {...{ token, now }} />
+      )}
+      <footer className={page === "Daily" ? "" : "topnav"}>
+        <nav>
+          {["Daily", "Profile", "Explore", "Community"].map((x, i) => (
+            <a
+              key={x}
+              href={x === "Daily" ? "/" : "?page=" + x}
+              aria-current={page === x ? "page" : undefined}
+            >
+              <Sketch name={x} />
+              {["today", "my journal", "explore", "community"][i]}
+            </a>
+          ))}
+        </nav>
+      </footer>
     </>
   );
 }

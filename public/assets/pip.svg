@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 130">
+<title>Pip, the optimistic sprout</title>
+<g stroke="#372738" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">
+<path fill="#95bd88" d="M80 48Q54 36 48 14Q77 6 80 38Q80 7 113 6Q114 30 84 38L83 48Z"/>
+<path d="M79 36L63 23M84 33L100 17" fill="none" stroke-width="2"/>
+<path fill="#b7dba8" d="M42 108Q17 105 9 79C5 66 20 63 29 77C30 29 115 15 127 72C142 54 157 64 148 82Q140 102 120 108Q85 125 42 108Z"/>
+<path fill="#dff0c2" stroke="none" d="M42 109C58 80 106 83 119 109Q78 124 42 109"/>
+<path d="M37 67Q43 49 61 47" fill="none" stroke="#e4f4c9" stroke-width="5"/>
+<path d="M54 76Q61 61 68 75M96 73Q102 59 109 72" stroke-width="4.5" fill="none"/>
+<path fill="#70414c" d="M73 78Q81 81 90 77Q85 98 73 78"/>
+<path d="M47 84L50 80M53 85L56 81M108 82L111 78M114 82L117 78" stroke="#e69089"/>
+<g fill="#cce6b3"><path d="M40 111C32 93 62 93 64 108C69 128 45 128 40 111Z"/><path d="M99 111C96 95 125 98 123 112C120 130 101 128 99 111Z"/></g>
+</g><path fill="#ffcc73" d="M19 27Q20 40 31 42Q20 43 19 56Q17 44 7 42Q17 39 19 27M135 20Q137 30 144 31Q137 33 135 42Q133 33 126 31Q133 30 135 20"/>
+</svg>
