@@ -471,3 +471,33 @@ it("graduates top voted community polls into Today's 3 without repeats or double
     prompts(dayAfter).map((q) => q.text),
   );
 });
+it("serves invite preview hooks without leaking choices, random unvoted polls, and author featured status", async () => {
+  const t = setup();
+  const a = await join(t),
+    b = await join(t);
+  await finish(t, a, true);
+  await finish(t, b, false);
+  const invite = await t.mutation(db.share, { day, token: a.token });
+  const preview = await t.query(db.invitePreview, { invite, day });
+  expect(preview).toEqual({ avgScore: 100, rarestPct: null });
+  expect(await t.query(db.invitePreview, { invite: "bad", day })).toBeNull();
+
+  const customId = await t.mutation(db.submitQuestion, {
+    token: a.token,
+    text: "Surprise unvoted poll?",
+  });
+  const pick = await t.query(db.surprise, { token: b.token, seed: 0 });
+  expect(pick?._id).toBe(customId);
+  await t.mutation(db.vote, { token: b.token, id: customId, choice: "yes" });
+  expect(await t.query(db.surprise, { token: b.token, seed: 0 })).toBeNull();
+
+  const mine = await t.query(db.myPrompts, { ids: [customId, "invalid"] });
+  expect(mine).toEqual([
+    {
+      id: customId,
+      question: "Surprise unvoted poll?",
+      featuredDay: undefined,
+      total: 1,
+    },
+  ]);
+});

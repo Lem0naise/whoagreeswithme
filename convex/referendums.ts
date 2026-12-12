@@ -832,6 +832,82 @@ export const preview = query({
     return id ? (await ctx.db.get(id))?.question : null;
   },
 });
+export const invitePreview = query({
+  args: { invite: v.string(), day: v.number() },
+  handler: async (ctx, { invite, day }) => {
+    if (
+      invite.length !== 32 ||
+      !Number.isInteger(day) ||
+      day < today() - 30 ||
+      day > today()
+    )
+      return null;
+    const s = await match(ctx, invite);
+    if (!s || s.day !== day) return null;
+    const r = await round(ctx, day);
+    if (!r || s.choices.length !== r.questions.length) return null;
+    const mine = stats(s, r);
+    const scores = mine.flatMap((x) => (x.score === null ? [] : [x.score]));
+    const avgScore = scores.length
+      ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length)
+      : null;
+    const rarest =
+      r.n >= 5
+        ? mine.reduce((a, b) => (a.count < b.count ? a : b))
+        : null;
+    const rarestPct = rarest
+      ? Math.round((rarest.count * 100) / rarest.n)
+      : null;
+    return { avgScore, rarestPct };
+  },
+});
+export const surprise = query({
+  args: {
+    ...auth,
+    seed: v.number(),
+    excludeId: v.optional(v.id("referendums")),
+  },
+  handler: async (ctx, { token, seed, excludeId }) => {
+    const p = await player(ctx, token);
+    const recent = await ctx.db
+      .query("referendums")
+      .withIndex("by_createdAt")
+      .order("desc")
+      .take(50);
+    const unvoted: Doc<"referendums">[] = [];
+    for (const a of recent) {
+      if (a._id === excludeId) continue;
+      if (!(await voted(ctx, a._id, p.key))) unvoted.push(a);
+    }
+    if (!unvoted.length) return null;
+    const picked = unvoted[Math.abs(Math.floor(seed)) % unvoted.length];
+    return decorate(ctx, picked, p.key);
+  },
+});
+export const myPrompts = query({
+  args: { ids: v.array(v.string()) },
+  handler: async (ctx, { ids }) => {
+    const out: {
+      id: Id<"referendums">;
+      question: string;
+      featuredDay?: number;
+      total: number;
+    }[] = [];
+    for (const raw of ids.slice(0, 20)) {
+      const id = ctx.db.normalizeId("referendums", raw);
+      if (!id) continue;
+      const poll = await ctx.db.get(id);
+      if (!poll) continue;
+      out.push({
+        id: poll._id,
+        question: poll.question,
+        featuredDay: poll.featuredDay,
+        total: poll.yesCount + poll.noCount,
+      });
+    }
+    return out;
+  },
+});
 
 function equalHex(a: string, b: string) {
   if (a.length !== b.length) return false;

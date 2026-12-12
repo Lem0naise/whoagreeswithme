@@ -42,6 +42,38 @@ const message = (e: unknown) =>
     ? String(e.data)
     : "Connection failed. Please try again.";
 let creating: Promise<string> | undefined;
+function getSavedPrompts(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem("my.prompts") || "[]");
+    return Array.isArray(raw) ? raw.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+function savePromptId(id: string) {
+  try {
+    const next = [id, ...getSavedPrompts().filter((x) => x !== id)].slice(0, 20);
+    localStorage.setItem("my.prompts", JSON.stringify(next));
+  } catch {
+    /* ignore storage errors */
+  }
+}
+function FeaturedBanner() {
+  const [ids] = useState(getSavedPrompts);
+  const rows = useQuery(db.myPrompts, ids.length ? { ids } : "skip");
+  const featured = rows?.filter((r) => r.featuredDay !== undefined) ?? [];
+  if (!featured.length) return null;
+  const top = featured[0];
+  return (
+    <section className="panel spotlight">
+      <p className="label">★ your question made Today!</p>
+      <p>
+        <a href={"/?poll=" + top.id}>“{top.question}”</a> · {top.total}{" "}
+        {top.total === 1 ? "vote" : "votes"}
+      </p>
+    </section>
+  );
+}
 function Share({
   url,
   text,
@@ -160,6 +192,12 @@ function Summary({
   const avgScore = scores.length
     ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length)
     : null;
+  const grid = data.choices.map((c) => (c ? "🌱" : "🐱")).join(" ");
+  const shareText = [
+    "whoagreeswith.me",
+    avgScore !== null ? `${grid} · ${avgScore}/100` : grid,
+    "how alike are we?",
+  ].join("\n");
   return (
     <main className="summary">
       <Pair />
@@ -194,10 +232,7 @@ function Summary({
       <section className="panel">
         <div className="review-actions">
           {link ? (
-            <Share
-              text="I played today’s questions. How many will we agree on?"
-              url={link}
-            />
+            <Share text={shareText} url={link} />
           ) : (
             <button
               className="primary"
@@ -255,6 +290,7 @@ function Summary({
           />
         </article>
       ))}
+      <FeaturedBanner />
       <AskForm
         token={token}
         heading="got any good questions?"
@@ -324,14 +360,14 @@ function Daily({
   if (!data) return <main>Getting today’s questions…</main>;
   const i = data.choices.length;
   const total = data.questions.length;
-  if (i === total) return <Summary {...{ token, day, data }} />;
-  const question = data.questions[i];
-  const left = pick(question, true),
-    right = pick(question, false);
   const last = data.answers[i - 1];
   const lastGuess = data.predictions?.[i - 1] ?? -1;
   const lastN = last ? last.yesCount + last.noCount : 0;
   const revealing = !!last && reveal === i - 1;
+  if (i === total && !revealing) return <Summary {...{ token, day, data }} />;
+  const question = data.questions[i];
+  const left = question ? pick(question, true) : "",
+    right = question ? pick(question, false) : "";
   const progress = revealing ? i - 1 : i;
 
   async function commit(agree: boolean, prediction: number) {
@@ -389,7 +425,7 @@ function Daily({
           <div className="checkpoint">
             <a href={"/?poll=" + last.id}>View poll</a>
             <button className="primary" onClick={() => show(-1)}>
-              Next →
+              {i === total ? "See summary →" : "Next →"}
             </button>
           </div>
         </section>
@@ -593,6 +629,7 @@ function Profile({ token }: { token: string }) {
           </p>
         )}
       </section>
+      <FeaturedBanner />
       <h2>friends</h2>
       {ranking.length ? (
         ranking.map((f) => (
@@ -703,15 +740,50 @@ const exploreSorts: { id: ExploreSort; label: string }[] = [
 ];
 function Explore({ token }: { token: string }) {
   const [term, set] = useState(""),
-    [sort, setSort] = useState<ExploreSort>("popular");
+    [sort, setSort] = useState<ExploreSort>("popular"),
+    [surprise, setSurprise] = useState<{
+      seed: number;
+      excludeId?: Poll["_id"];
+    } | null>(null);
+  const randomPoll = useQuery(
+    db.surprise,
+    surprise ? { token, seed: surprise.seed, excludeId: surprise.excludeId } : "skip",
+  );
   const { results, status, loadMore } = usePaginatedQuery(
     db.archive,
     { token, term, sort },
     { initialNumItems: 12 },
   );
+  const roll = (excludeId?: Poll["_id"]) =>
+    setSurprise({ seed: Math.floor(Math.random() * 100000), excludeId });
   return (
     <main>
-      <h1>explore</h1>
+      <div className="row">
+        <h1>explore</h1>
+        <button onClick={() => roll(randomPoll?._id)}>Surprise me</button>
+      </div>
+      {surprise && (
+        <section className="panel">
+          {randomPoll === undefined ? (
+            <p className="muted-line">Finding an unvoted poll…</p>
+          ) : randomPoll === null ? (
+            <p className="muted-line">You’ve voted on everything here!</p>
+          ) : (
+            <PollRow a={randomPoll} token={token} />
+          )}
+          <div className="review-actions">
+            {randomPoll && (
+              <button
+                className="primary"
+                onClick={() => roll(randomPoll._id)}
+              >
+                Next unvoted →
+              </button>
+            )}
+            <button onClick={() => setSurprise(null)}>Close</button>
+          </div>
+        </section>
+      )}
       <input
         type="search"
         aria-label="Search all polls"
@@ -774,6 +846,7 @@ function AskForm({
         text,
         options: custom ? { left, right } : undefined,
       });
+      savePromptId(id);
       set("");
       setLeft("");
       setRight("");

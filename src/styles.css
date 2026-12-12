@@ -445,6 +445,12 @@ summary::-webkit-details-marker {
   min-height: 1.4em;
   margin: 10px 0 4px;
 }
+.spotlight {
+  text-align: center;
+}
+.spotlight p:last-child {
+  margin-bottom: 0;
+}
 .ask-form {
   text-align: left;
 }
@@ -888,6 +894,12 @@ article button {
 .guess-card h1 {
   min-height: 1.4em;
   margin: 10px 0 4px;
+}
+.spotlight {
+  text-align: center;
+}
+.spotlight p:last-child {
+  margin-bottom: 0;
 }
 .ask-form {
   text-align: left;

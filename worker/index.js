@@ -64,23 +64,49 @@ export default {
     const card = new URL("/card.png", url);
     const poll = url.searchParams.get("poll");
     const isPoll = poll && /^[a-z0-9]{10,64}$/.test(poll);
-    if (isPoll) card.searchParams.set("poll", poll);
-    else if (url.searchParams.has("invite"))
-      card.searchParams.set("invite", "1");
+    const invite = url.searchParams.get("invite");
+    const day = Number(url.searchParams.get("day"));
     const png = url.pathname === "/card.png";
-    if (png) {
-      const cached = await caches.default.match(card.href);
-      if (cached) return cached;
-    }
     let title = "Three questions. Where do you stand?";
-    if (isPoll)
+    if (isPoll) {
+      card.searchParams.set("poll", poll);
       title =
         (await client
           .query(api.referendums.preview, { poll })
           .catch(() => null)) || title;
-    else if (card.searchParams.has("invite"))
-      title = "How many of my answers will you match?";
+    } else if (png && url.searchParams.has("score")) {
+      const s = Number(url.searchParams.get("score"));
+      if (Number.isInteger(s) && s >= 0 && s <= 100) {
+        card.searchParams.set("score", String(s));
+        title = `I scored ${s}/100 reading the room. Can you beat me?`;
+      }
+    } else if (png && url.searchParams.has("rare")) {
+      const r = Number(url.searchParams.get("rare"));
+      if (Number.isInteger(r) && r >= 0 && r <= 100) {
+        card.searchParams.set("rare", String(r));
+        title = `I picked a ${r}% opinion. Where do you stand?`;
+      }
+    } else if (url.searchParams.has("invite")) {
+      const info =
+        invite && /^[a-f0-9]{32}$/.test(invite) && Number.isInteger(day)
+          ? await client
+              .query(api.referendums.invitePreview, { invite, day })
+              .catch(() => null)
+          : null;
+      if (info?.avgScore != null && info.avgScore >= 70) {
+        card.searchParams.set("score", String(info.avgScore));
+        title = `I scored ${info.avgScore}/100 reading the room. Can you beat me?`;
+      } else if (info?.rarestPct != null && info.rarestPct <= 35) {
+        card.searchParams.set("rare", String(info.rarestPct));
+        title = `I picked a ${info.rarestPct}% opinion. Where do you stand?`;
+      } else {
+        card.searchParams.set("invite", "1");
+        title = "How many of my answers will you match?";
+      }
+    }
     if (png) {
+      const cached = await caches.default.match(card.href);
+      if (cached) return cached;
       const response = new Response(await image(title), {
         headers: {
           "Content-Type": "image/png",

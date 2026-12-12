@@ -83,13 +83,42 @@ createServer(async (req, res) => {
     }
     const card = new URL("/card.png", origin);
     const poll = url.searchParams.get("poll");
+    const invite = url.searchParams.get("invite");
+    const day = Number(url.searchParams.get("day"));
+    const png = url.pathname === "/card.png";
     let title = "Three questions. Where do you stand?";
     if (poll && /^[a-z0-9]{10,64}$/.test(poll)) {
       title = (await client.query(api.referendums.preview, { poll })) || title;
       card.searchParams.set("poll", poll);
+    } else if (png && url.searchParams.has("score")) {
+      const s = Number(url.searchParams.get("score"));
+      if (Number.isInteger(s) && s >= 0 && s <= 100) {
+        title = `I scored ${s}/100 reading the room. Can you beat me?`;
+        card.searchParams.set("score", String(s));
+      }
+    } else if (png && url.searchParams.has("rare")) {
+      const r = Number(url.searchParams.get("rare"));
+      if (Number.isInteger(r) && r >= 0 && r <= 100) {
+        title = `I picked a ${r}% opinion. Where do you stand?`;
+        card.searchParams.set("rare", String(r));
+      }
     } else if (url.searchParams.has("invite")) {
-      title = "How many of my answers will you match?";
-      card.searchParams.set("invite", "1");
+      const info =
+        invite && /^[a-f0-9]{32}$/.test(invite) && Number.isInteger(day)
+          ? await client
+              .query(api.referendums.invitePreview, { invite, day })
+              .catch(() => null)
+          : null;
+      if (info?.avgScore != null && info.avgScore >= 70) {
+        title = `I scored ${info.avgScore}/100 reading the room. Can you beat me?`;
+        card.searchParams.set("score", String(info.avgScore));
+      } else if (info?.rarestPct != null && info.rarestPct <= 35) {
+        title = `I picked a ${info.rarestPct}% opinion. Where do you stand?`;
+        card.searchParams.set("rare", String(info.rarestPct));
+      } else {
+        title = "How many of my answers will you match?";
+        card.searchParams.set("invite", "1");
+      }
     }
     if (url.pathname === "/card.png") {
       const png = await image(title);

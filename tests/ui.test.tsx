@@ -55,10 +55,11 @@ vi.mock("convex/react", () => ({
     loadMore: () => {},
   }),
   useQuery: (ref: any, args: any) => {
+    if (args === "skip") return undefined;
     const name = getFunctionName(ref);
-    if (name.endsWith(":reviewSession"))
-      return args === "skip" ? undefined : adminAuthed;
-    return /:(comeback|promoted)$/.test(name)
+    if (name.endsWith(":reviewSession")) return adminAuthed;
+    if (name.endsWith(":myPrompts")) return [];
+    return /:(comeback|promoted|surprise)$/.test(name)
       ? null
       : {
           answers: choices.map((x, i) => ({
@@ -113,16 +114,19 @@ it("plays today’s three with post-vote split guesses, consistent mascots, prom
       expect(
         await screen.findByLabelText(/Your guess: 50%/),
       ).toBeTruthy();
-    if (i < 2) fireEvent.click(await screen.findByText("Next →"));
+    fireEvent.click(
+      await screen.findByText(i === 2 ? "See summary →" : "Next →"),
+    );
   }
   await screen.findByText("got any good questions?");
   fireEvent.click(await screen.findByText(/Challenge a friend/));
   fireEvent.click(await screen.findByText(/Share link/));
-  await waitFor(() =>
+  await waitFor(() => {
     expect(writeText).toHaveBeenCalledWith(
       expect.stringContaining("invite=invitation"),
-    ),
-  );
+    );
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining("🌱 🐱 🌱"));
+  });
   expect(writeText).not.toHaveBeenCalledWith(
     expect.stringContaining("session"),
   );
