@@ -360,6 +360,7 @@ export const board = query({
         : [],
       questions: r.questions,
       choices: s.choices,
+      predictions: s.predictions,
       results: mine,
       duels,
       n: r.n,
@@ -519,8 +520,9 @@ export const submitQuestion = mutation({
         fail("Use two different answers, up to 18 characters each. No links.");
     }
     const now = Date.now();
-    if (p.lastSubmit && now - p.lastSubmit < 3600000)
-      fail("One question per hour, please.");
+    const hour = Math.floor(now / 3600000);
+    const count = p.submitWindow === hour ? (p.submitCount ?? 0) : 0;
+    if (count >= 10) fail("Up to 10 questions an hour, please.");
     const id = await ctx.db.insert("referendums", {
       source: "community",
       question: text,
@@ -532,7 +534,11 @@ export const submitQuestion = mutation({
       noCount: 0,
       ...pollMetrics(0, 0),
     });
-    await ctx.db.patch(p._id, { lastSubmit: now });
+    await ctx.db.patch(p._id, {
+      lastSubmit: now,
+      submitWindow: hour,
+      submitCount: count + 1,
+    });
     return id;
   },
 });
@@ -558,7 +564,6 @@ async function attachPolls(ctx: MutationCtx, r: Doc<"rounds">) {
       (await ctx.db.insert("referendums", {
         dailyKey: key,
         source: "daily",
-        topic: q.topic,
         question: q.text,
         options: q.options,
         createdAt: r.day * DAY,
@@ -714,7 +719,9 @@ async function backfill(ctx: MutationCtx) {
     .query("referendums")
     .withIndex("by_source_createdAt", (q) => q.eq("source", undefined))
     .take(40))
-    await ctx.db.patch(a._id, { source: a.topic ? "daily" : "community" });
+    await ctx.db.patch(a._id, {
+      source: a.dailyKey || a.topic ? "daily" : "community",
+    });
 }
 
 async function maintain(ctx: MutationCtx) {

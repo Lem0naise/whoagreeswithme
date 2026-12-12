@@ -69,6 +69,7 @@ vi.mock("convex/react", () => ({
             noCount: Number(!x),
           })),
           choices,
+          predictions: guesses,
           questions,
           n: 1,
           results: questions.map((q, i) => ({
@@ -84,12 +85,11 @@ vi.mock("convex/react", () => ({
         };
   },
 }));
-it("plays today’s three with consistent Pip & Moss mascots and copies a challenge without leaking the session", async () => {
+it("plays today’s three with post-vote split guesses, consistent mascots, prompt encouragement and safe sharing", async () => {
   const writeText = vi.fn(async () => {});
   Object.defineProperty(navigator, "clipboard", { value: { writeText } });
   const app = render(<App />);
   await screen.findByText(questions[0].text);
-  fireEvent.click(screen.getByText("Pick 50%"));
   for (let i = 0; i < 3; i++) {
     await screen.findByText(questions[i].text);
     const leftBtn = screen.getByRole("button", {
@@ -105,8 +105,13 @@ it("plays today’s three with consistent Pip & Moss mascots and copies a challe
       "/assets/moss.svg",
     );
     fireEvent.click(i % 2 ? rightBtn : leftBtn);
+    await screen.findByText("what did everyone else say?");
+    fireEvent.click(
+      screen.getByRole("button", { name: i === 0 ? /Lock in guess/ : "Skip" }),
+    );
     if (i < 2) fireEvent.click(await screen.findByText("Next →"));
   }
+  await screen.findByText("got any good questions?");
   fireEvent.click(await screen.findByText(/Challenge a friend/));
   fireEvent.click(await screen.findByText(/Share link/));
   await waitFor(() =>

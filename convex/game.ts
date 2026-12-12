@@ -1,11 +1,4 @@
 export const DAY = 86400000;
-export const topics = [
-  "Food",
-  "Etiquette",
-  "Relationships",
-  "Work",
-  "Lifestyle",
-];
 const bank = [
   `Cold pizza tastes better than reheated pizza.
 Pineapple belongs on pizza.
@@ -219,24 +212,15 @@ export function prompts(day: number) {
   const [question, left, right] = picks[g][((day % 14) + 14) % 14];
   const pickItem = {
     text: question,
-    topic: topics[pickTopic],
     options: { left, right },
   };
   if (day % 28 === 0) {
-    return [
-      { text: bank[0][0], topic: topics[0] },
-      pickItem,
-      { text: bank[0][1], topic: topics[0] },
-    ];
+    return [{ text: bank[0][0] }, pickItem, { text: bank[0][1] }];
   }
   const rest = [0, 1, 2, 3, 4].filter((t) => t !== pickTopic);
   const t0 = rest[((day % 4) + 4) % 4];
   const t2 = rest[(((day + 2) % 4) + 4) % 4];
-  return [
-    { text: step(t0), topic: topics[t0] },
-    pickItem,
-    { text: step(t2), topic: topics[t2] },
-  ];
+  return [{ text: step(t0) }, pickItem, { text: step(t2) }];
 }
 const bit = (mask: number, i: number) => Boolean(mask & (1 << i));
 export const verdict = (yes: number, total: number) =>

@@ -9,7 +9,7 @@ import {
 import { ConvexError } from "convex/values";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "../convex/_generated/api";
-import { DAY, topics } from "../convex/game";
+import { DAY } from "../convex/game";
 type Options = { left: string; right: string };
 const standard = { left: "Agree", right: "Disagree" };
 function pick(q: { options?: Options }, left: boolean) {
@@ -258,6 +258,11 @@ function Summary({
           />
         </article>
       ))}
+      <AskForm
+        token={token}
+        heading="got any good questions?"
+        hint="Drop a few into the community pile — they go live straight away."
+      />
       <Comeback token={token} />
       <p>
         <a href={day === today() ? "/?page=Profile" : "/"}>
@@ -283,7 +288,8 @@ function Daily({
     answer = useMutation(db.answer);
   const [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
-    [guess, setGuess] = useState<number | null>(null);
+    [picked, setPicked] = useState<boolean | null>(null),
+    [guess, setGuess] = useState(50);
   const [reveal, show] = useState(-1);
   const [accepted, accept] = useState(!invite);
   const valid = Number.isInteger(day) && day > 0 && day <= today();
@@ -326,16 +332,23 @@ function Daily({
   const left = pick(question, true),
     right = pick(question, false);
   const last = data.answers[i - 1];
+  const lastGuess = data.predictions?.[i - 1] ?? -1;
+  const lastN = last ? last.yesCount + last.noCount : 0;
+  const lastScore =
+    last && lastGuess >= 0 && lastN >= 2
+      ? Math.round(100 - Math.abs(lastGuess - (100 * last.yesCount) / lastN))
+      : null;
   const revealing = !!last && reveal === i - 1;
   const progress = revealing ? i - 1 : i;
 
-  async function vote(agree: boolean) {
+  async function commit(agree: boolean, prediction: number) {
     setBusy(true);
     setError("");
     try {
-      await answer({ token, day, index: i, agree, prediction: guess ?? -1 });
+      await answer({ token, day, index: i, agree, prediction });
+      setPicked(null);
+      setGuess(50);
       show(i);
-      setGuess(null);
     } catch (e) {
       setError(message(e));
     } finally {
@@ -369,15 +382,20 @@ function Daily({
         <section className="card reveal" aria-live="polite">
           <div className="tape" aria-hidden="true" />
           <small>
-            {last.yesCount + last.noCount}{" "}
-            {last.yesCount + last.noCount === 1 ? "vote" : "votes"}
+            {lastN} {lastN === 1 ? "vote" : "votes"}
           </small>
           <h1>{last.question}</h1>
           <Bar
             yes={last.yesCount}
-            n={last.yesCount + last.noCount}
+            n={lastN}
             options={last.options}
           />
+          {lastGuess >= 0 && (
+            <p className="muted-line">
+              Your guess: {lastGuess}% {pick(last, true)}
+              {lastScore !== null && ` · ${lastScore}/100`}
+            </p>
+          )}
           <div className="checkpoint">
             <a href={"/?poll=" + last.id}>View poll</a>
             <button className="primary" onClick={() => show(-1)}>
@@ -385,44 +403,64 @@ function Daily({
             </button>
           </div>
         </section>
+      ) : picked !== null ? (
+        <section className="card guess-card" key={i + "-guess"} aria-live="polite">
+          <div className="tape" aria-hidden="true" />
+          <div className="topic picked-badge">
+            <Mascot cat={!picked} />
+            you picked {picked ? left : right}
+          </div>
+          <h1>what did everyone else say?</h1>
+          <div className="guess-box">
+            <Bar yes={guess} n={100} options={{ left, right }} counts={false} />
+            <input
+              aria-label={"Percent picking " + left}
+              type="range"
+              min={0}
+              max={100}
+              value={guess}
+              onChange={(e) => setGuess(+e.target.value)}
+            />
+          </div>
+          <div className="checkpoint">
+            <button
+              disabled={busy}
+              onClick={() => void commit(picked, -1)}
+            >
+              Skip
+            </button>
+            <button
+              className="primary"
+              disabled={busy}
+              onClick={() => void commit(picked, guess)}
+            >
+              Lock in guess →
+            </button>
+          </div>
+          {error && <p role="alert">{error}</p>}
+        </section>
       ) : (
         <section className="card" key={i}>
           <div className="tape" aria-hidden="true" />
-          <div className="topic">
-            <Sketch name={question.topic} />
-            {question.topic}
-          </div>
           <h1 aria-live="polite">{question.text}</h1>
           <div className="actions">
-            <button disabled={busy} className="lime" onClick={() => vote(true)}>
+            <button
+              disabled={busy}
+              className="lime"
+              onClick={() => setPicked(true)}
+            >
               <Mascot />
               {left}
             </button>
             <button
               disabled={busy}
               className="purple"
-              onClick={() => vote(false)}
+              onClick={() => setPicked(false)}
             >
               <Mascot cat />
               {right}
             </button>
           </div>
-          <details key={i + "guess"}>
-            <summary>
-              {guess === null ? "Predict the split" : guess + "% " + left}
-            </summary>
-            <div className="row guess-row">
-              <input
-                aria-label={"Percent picking " + left}
-                type="range"
-                value={guess ?? 50}
-                onChange={(e) => setGuess(+e.target.value)}
-              />
-              <button onClick={() => setGuess(guess === null ? 50 : null)}>
-                {guess === null ? "Pick 50%" : "Skip"}
-              </button>
-            </div>
-          </details>
           {error && <p role="alert">{error}</p>}
         </section>
       )}
@@ -438,10 +476,12 @@ function Bar({
   yes,
   n,
   options = standard,
+  counts = true,
 }: {
   yes: number;
   n: number;
   options?: Options;
+  counts?: boolean;
 }) {
   return n ? (
     <>
@@ -450,10 +490,12 @@ function Bar({
       </div>
       <div className="row">
         <span>
-          {options.left} {pct(yes, n)} ({yes})
+          {options.left} {pct(yes, n)}
+          {counts && ` (${yes})`}
         </span>
         <span>
-          {options.right} {pct(n - yes, n)} ({n - yes})
+          {options.right} {pct(n - yes, n)}
+          {counts && ` (${n - yes})`}
         </span>
       </div>
     </>
@@ -553,18 +595,6 @@ function Profile({ token }: { token: string }) {
           </p>
         )}
       </section>
-      {topics.map((t) => {
-        const items = decided.filter((r) => r.topic === t);
-        if (!items.length) return null;
-        return (
-          <article className="row" key={t}>
-            {t}
-            <strong>
-              {pct(items.filter((r) => r.count * 2 > r.n).length, items.length)}
-            </strong>
-          </article>
-        );
-      })}
       <h2>friends</h2>
       {ranking.length ? (
         ranking.map((f) => (
@@ -617,7 +647,7 @@ function PollRow({ a, token }: { a: Poll; token: string }) {
   return (
     <article className="poll">
       <small>
-        {a.topic ?? "Community"} · {n} {n === 1 ? "vote" : "votes"}
+        {n} {n === 1 ? "vote" : "votes"}
       </small>
       <h3>
         <a href={"/?poll=" + a._id}>{a.question}</a>
@@ -717,97 +747,114 @@ function Explore({ token }: { token: string }) {
     </main>
   );
 }
-function Community({ token, poll }: { token: string; poll: string }) {
+function AskForm({
+  token,
+  heading,
+  hint,
+}: {
+  token: string;
+  heading: string;
+  hint?: string;
+}) {
   const [custom, toggle] = useState(false),
     [left, setLeft] = useState(""),
     [right, setRight] = useState(""),
     [text, set] = useState(""),
-    [status, notify] = useState("");
-  const data = useQuery(db.community, { token, poll });
+    [busy, setBusy] = useState(false),
+    [posted, setPosted] = useState(0),
+    [lastId, setLastId] = useState(""),
+    [error, setError] = useState("");
   const submit = useMutation(db.submitQuestion);
-  async function run(fn: () => Promise<unknown>, msg = "") {
+
+  async function onSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
     try {
-      await fn();
-      notify(msg);
-      if (msg) {
-        set("");
-        setLeft("");
-        setRight("");
-        toggle(false);
-      }
-    } catch (e) {
-      notify(message(e));
+      const id = await submit({
+        token,
+        text,
+        options: custom ? { left, right } : undefined,
+      });
+      set("");
+      setLeft("");
+      setRight("");
+      toggle(false);
+      setLastId(id);
+      setPosted((n) => n + 1);
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(false);
     }
   }
+
+  return (
+    <form className="panel ask-form" onSubmit={onSubmit}>
+      <h2>{heading}</h2>
+      {hint && <p className="muted-line">{hint}</p>}
+      <input
+        aria-label="Your question"
+        required
+        minLength={8}
+        maxLength={160}
+        value={text}
+        placeholder={
+          custom
+            ? "How do you like your pizza?"
+            : "Cold pizza beats hot pizza."
+        }
+        onChange={(e) => set(e.target.value)}
+      />
+      <label className="custom">
+        <input
+          type="checkbox"
+          checked={custom}
+          onChange={(e) => toggle(e.target.checked)}
+        />{" "}
+        Custom answers
+      </label>
+      {custom && (
+        <div className="row">
+          <input
+            required
+            aria-label="First answer"
+            placeholder="Cold"
+            maxLength={18}
+            value={left}
+            onChange={(e) => setLeft(e.target.value)}
+          />
+          <input
+            required
+            aria-label="Second answer"
+            placeholder="Hot"
+            maxLength={18}
+            value={right}
+            onChange={(e) => setRight(e.target.value)}
+          />
+        </div>
+      )}
+      <div className="review-actions">
+        <button className="primary" disabled={busy}>
+          {busy ? "Posting…" : "Go live →"}
+        </button>
+        {posted > 0 && (
+          <span className="muted-line">
+            {posted === 1 ? "Live! Got another?" : `${posted} live! Keep going`}{" "}
+            {lastId && <a href={"/?poll=" + lastId}>View ↗</a>}
+          </span>
+        )}
+      </div>
+      {error && <p role="alert">{error}</p>}
+    </form>
+  );
+}
+function Community({ token, poll }: { token: string; poll: string }) {
+  const data = useQuery(db.community, { token, poll });
   return (
     <main>
       <h1>{poll ? "poll" : "community"}</h1>
-      {status && (
-        <p role="status" className="notice">
-          {status}
-        </p>
-      )}
-      {!poll && (
-        <form
-          className="panel"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void run(
-              () =>
-                submit({
-                  token,
-                  text,
-                  options: custom ? { left, right } : undefined,
-                }),
-              "Your poll is live!",
-            );
-          }}
-        >
-          <h2>ask a question</h2>
-          <input
-            aria-label="Your question"
-            required
-            minLength={8}
-            maxLength={160}
-            value={text}
-            placeholder={
-              custom
-                ? "How do you like your pizza?"
-                : "Cold pizza beats hot pizza."
-            }
-            onChange={(e) => set(e.target.value)}
-          />
-          <label className="custom">
-            <input
-              type="checkbox"
-              checked={custom}
-              onChange={(e) => toggle(e.target.checked)}
-            />{" "}
-            Custom answers
-          </label>
-          {custom && (
-            <div className="row">
-              <input
-                required
-                aria-label="First answer"
-                placeholder="Cold"
-                maxLength={18}
-                value={left}
-                onChange={(e) => setLeft(e.target.value)}
-              />
-              <input
-                required
-                aria-label="Second answer"
-                placeholder="Hot"
-                maxLength={18}
-                value={right}
-                onChange={(e) => setRight(e.target.value)}
-              />
-            </div>
-          )}
-          <button className="primary">Go live →</button>
-        </form>
-      )}
+      {!poll && <AskForm token={token} heading="ask a question" />}
       {data?.live.length === 0 && (
         <p>
           {poll ? "Poll unavailable." : "No live polls right now. Ask one above."}
@@ -888,7 +935,7 @@ function ReviewDashboard({
         return (
           <article className="poll" key={a._id}>
             <small>
-              {a.source === "daily" ? a.topic ?? "Daily" : "Community"} ·{" "}
+              {a.source === "daily" ? "Daily" : "Community"} ·{" "}
               {a.status === "active" && a.closesAt > Date.now()
                 ? "Live"
                 : "Archive"}{" "}
@@ -1074,7 +1121,7 @@ export default function App() {
           aria-label={light ? "Use dark theme" : "Use light theme"}
           onClick={() => setLight(!light)}
         >
-          <Sketch name={light ? "Lifestyle" : "sun"} />
+          <Sketch name={light ? "moon" : "sun"} />
         </button>
       </header>
       {page === "Review" ? (

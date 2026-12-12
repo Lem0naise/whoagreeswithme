@@ -17,6 +17,8 @@ export default defineSchema({
   players: defineTable({
     key: v.string(),
     lastSubmit: v.optional(v.number()),
+    submitWindow: v.optional(v.number()),
+    submitCount: v.optional(v.number()),
   }).index("key", ["key"]),
   activity: defineTable({
     poll: v.id("referendums"),
@@ -31,7 +33,11 @@ export default defineSchema({
     polls: v.optional(v.array(v.id("referendums"))),
     day: v.number(),
     questions: v.array(
-      v.object({ topic: v.string(), options, text: v.string() }),
+      v.object({
+        topic: v.optional(v.string()),
+        options,
+        text: v.string(),
+      }),
     ),
     guessTotals: v.array(v.number()),
     guessCounts: v.array(v.number()),

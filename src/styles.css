@@ -431,6 +431,29 @@ summary::-webkit-details-marker {
 .guess-row {
   margin-top: 12px;
 }
+.guess-box {
+  margin: 18px 0 8px;
+}
+.guess-box input[type="range"] {
+  margin-top: 12px;
+}
+.picked-badge img {
+  width: 30px;
+  height: auto;
+}
+.guess-card h1 {
+  min-height: 1.4em;
+  margin: 10px 0 4px;
+}
+.ask-form {
+  text-align: left;
+}
+.summary .ask-form .review-actions {
+  justify-content: flex-start;
+}
+.summary .ask-form button {
+  margin-top: 6px;
+}
 .timer {
   color: var(--muted);
   font-size: 16px;
@@ -838,7 +861,30 @@ article button {
   .theme {
     top: 11px;
   }
-  .timer {
+  .guess-box {
+  margin: 18px 0 8px;
+}
+.guess-box input[type="range"] {
+  margin-top: 12px;
+}
+.picked-badge img {
+  width: 30px;
+  height: auto;
+}
+.guess-card h1 {
+  min-height: 1.4em;
+  margin: 10px 0 4px;
+}
+.ask-form {
+  text-align: left;
+}
+.summary .ask-form .review-actions {
+  justify-content: flex-start;
+}
+.summary .ask-form button {
+  margin-top: 6px;
+}
+.timer {
     margin-top: 14px;
   }
   .card h1 {

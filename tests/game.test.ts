@@ -87,22 +87,26 @@ it("keeps late challenges out of final tallies", async () => {
   await finish(t, b, false);
   expect((await t.query(db.explore, { before: day + 1 }))[0].n).toBe(1);
 });
-it("publishes community polls straight to live, rate-limits, expires after 24h and preserves links", async () => {
+it("publishes community polls straight to live, allows multiple per hour up to 10, expires after 24h and preserves links", async () => {
   const t = setup(),
     a = await join(t);
   const form = { token: a.token, text: "Toast should be burnt." };
   const id = await t.mutation(db.submitQuestion, form);
-  await expect(t.mutation(db.submitQuestion, form)).rejects.toThrow();
+  for (let i = 1; i < 10; i++)
+    await t.mutation(db.submitQuestion, {
+      token: a.token,
+      text: `Extra prompt number ${i}`,
+    });
+  await expect(t.mutation(db.submitQuestion, form)).rejects.toThrow(/10/);
   const read = () => t.query(db.community, { token: a.token, poll: "" });
-  const live = (await read()).live[0];
-  expect(live._id).toBe(id);
+  const live = (await read()).live.find((p) => p._id === id)!;
   expect(live.question).toBe(form.text);
   expect(live.status).toBe("active");
   await t.mutation(db.vote, { token: a.token, id: live._id, choice: "no" });
   await expect(
     t.mutation(db.vote, { token: a.token, id: live._id, choice: "yes" }),
   ).rejects.toThrow();
-  expect((await read()).live[0].noCount).toBe(1);
+  expect((await read()).live.find((p) => p._id === id)?.noCount).toBe(1);
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(Date.now() + DAY + 1);
   await t.mutation(internal.referendums.maintainInternal, {});
