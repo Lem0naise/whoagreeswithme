@@ -85,6 +85,7 @@ export default defineSchema({
   referendums: defineTable({
     dailyKey: v.optional(v.string()),
     source: v.optional(v.union(v.literal("community"), v.literal("daily"))),
+    featuredDay: v.optional(v.number()),
     topic: v.optional(v.string()),
     total: v.optional(v.number()),
     agreeRate: v.optional(v.number()),
@@ -102,6 +103,7 @@ export default defineSchema({
     .index("by_status_createdAt", ["status", "createdAt"])
     .index("by_createdAt", ["createdAt"])
     .index("by_source_createdAt", ["source", "createdAt"])
+    .index("by_graduation", ["source", "featuredDay", "total"])
     .index("by_closesAt", ["closesAt"])
     .index("dailyKey", ["dailyKey"])
     .index("total", ["total"])

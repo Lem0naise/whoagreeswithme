@@ -574,8 +574,12 @@ article button {
 .review-actions button {
   margin-top: 10px;
 }
-.bar {
+.bar-wrap {
+  position: relative;
   margin: 10px 0 6px;
+}
+.bar {
+  margin: 0;
   border-radius: 999px;
   background: #eea8b0;
   height: 13px;
@@ -585,15 +589,25 @@ article button {
   height: 100%;
   background: #a9d398;
 }
-.bar + .row {
+.guess-mark {
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  width: 0;
+  border-left: 2.5px dotted #fff;
+  transform: translateX(-1px);
+  pointer-events: none;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.55));
+}
+.bar-wrap + .row {
   font-size: 18px;
   color: var(--muted);
 }
-.bar + .row span {
+.bar-wrap + .row span {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.bar + .row span:last-child {
+.bar-wrap + .row span:last-child {
   text-align: right;
 }
 .stamp {

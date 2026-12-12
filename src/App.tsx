@@ -25,8 +25,6 @@ const date = (day: number) =>
   });
 const pct = (n: number, d: number) =>
   d ? Math.round((n * 100) / d) + "%" : "—";
-const clock = (ms: number) =>
-  new Date(Math.max(0, ms)).toISOString().slice(11, 19);
 function readRoute() {
   const q = new URLSearchParams(location.search);
   const poll = q.get("poll") || "";
@@ -165,7 +163,6 @@ function Summary({
   return (
     <main className="summary">
       <Pair />
-      <p className="label">today · {date(day)}</p>
       <h1>
         {common !== undefined
           ? "You agree on " + common + " of " + total + "."
@@ -248,13 +245,13 @@ function Summary({
           <p className="muted-line">
             You: {pick(r, r.agree)}
             {data.friend && " · Friend: " + pick(r, data.friend[i])}
-            {r.guess >= 0 &&
-              ` · Guess ${r.guess}% (${r.score === null ? "pending" : r.score + "/100"})`}
+            {r.guess >= 0 && ` · Guess ${r.guess}%`}
           </p>
           <Bar
             yes={r.agree ? r.count : r.n - r.count}
             n={r.n}
             options={r.options}
+            guess={r.guess >= 0 ? r.guess : undefined}
           />
         </article>
       ))}
@@ -334,10 +331,6 @@ function Daily({
   const last = data.answers[i - 1];
   const lastGuess = data.predictions?.[i - 1] ?? -1;
   const lastN = last ? last.yesCount + last.noCount : 0;
-  const lastScore =
-    last && lastGuess >= 0 && lastN >= 2
-      ? Math.round(100 - Math.abs(lastGuess - (100 * last.yesCount) / lastN))
-      : null;
   const revealing = !!last && reveal === i - 1;
   const progress = revealing ? i - 1 : i;
 
@@ -357,9 +350,6 @@ function Daily({
   }
   return (
     <main className="daily">
-      <div className="dateline">
-        {invite ? "friend challenge" : "today"} <span>·</span> {date(day)}
-      </div>
       <div className="track" aria-label={`question ${progress + 1} of ${total}`}>
         {data.questions.map((_, j) => (
           <div
@@ -389,11 +379,11 @@ function Daily({
             yes={last.yesCount}
             n={lastN}
             options={last.options}
+            guess={lastGuess >= 0 ? lastGuess : undefined}
           />
           {lastGuess >= 0 && (
             <p className="muted-line">
-              Your guess: {lastGuess}% {pick(last, true)}
-              {lastScore !== null && ` · ${lastScore}/100`}
+              Your guess · {lastGuess}% {pick(last, true)}
             </p>
           )}
           <div className="checkpoint">
@@ -464,11 +454,7 @@ function Daily({
           {error && <p role="alert">{error}</p>}
         </section>
       )}
-      <p className="timer">
-        {day === today()
-          ? "refreshes in " + clock((day + 1) * DAY - now)
-          : "Catch-up game · unranked"}
-      </p>
+      {day !== today() && <p className="timer">Catch-up game · unranked</p>}
     </main>
   );
 }
@@ -477,16 +463,28 @@ function Bar({
   n,
   options = standard,
   counts = true,
+  guess,
 }: {
   yes: number;
   n: number;
   options?: Options;
   counts?: boolean;
+  guess?: number;
 }) {
   return n ? (
     <>
-      <div className="bar">
-        <div style={{ width: (100 * yes) / n + "%" }} />
+      <div className="bar-wrap">
+        <div className="bar">
+          <div style={{ width: (100 * yes) / n + "%" }} />
+        </div>
+        {guess !== undefined && (
+          <span
+            className="guess-mark"
+            style={{ left: `${guess}%` }}
+            title={`Your guess: ${guess}% ${options.left}`}
+            aria-label={`Your guess: ${guess}% ${options.left}`}
+          />
+        )}
       </div>
       <div className="row">
         <span>
@@ -853,7 +851,7 @@ function Community({ token, poll }: { token: string; poll: string }) {
   const data = useQuery(db.community, { token, poll });
   return (
     <main>
-      <h1>{poll ? "poll" : "community"}</h1>
+      {!poll && <h1>community</h1>}
       {!poll && <AskForm token={token} heading="ask a question" />}
       {data?.live.length === 0 && (
         <p>

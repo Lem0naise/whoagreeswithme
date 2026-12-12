@@ -408,3 +408,66 @@ it("imports older partial plays once and preserves the first permanent vote", as
     t.mutation(db.vote, { token: a.token, id: poll, choice: "no" }),
   ).rejects.toThrow();
 });
+it("graduates top voted community polls into Today's 3 without repeats or double-counting", async () => {
+  const t = setup();
+  const alice = await t.action(db.session, {});
+  const bob = await t.action(db.session, {});
+
+  const low = await t.mutation(db.submitQuestion, {
+    token: alice,
+    text: "Community low vote question",
+  });
+  const top = await t.mutation(db.submitQuestion, {
+    token: alice,
+    text: "Community top vote question",
+    options: { left: "Tea", right: "Coffee" },
+  });
+  await t.mutation(db.submitQuestion, {
+    token: alice,
+    text: "Community zero vote question",
+  });
+
+  await t.mutation(db.vote, { token: alice, id: low, choice: "yes" });
+  await t.mutation(db.vote, { token: alice, id: top, choice: "yes" });
+  await t.mutation(db.vote, { token: bob, id: top, choice: "no" });
+
+  // Next day opens: top (2 votes) and low (1 vote) graduate; slot 3 falls back to bank.
+  // Zero-vote poll stays unfeatured and does not take slot 3.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const nextDay = day + 1;
+  vi.setSystemTime(nextDay * DAY);
+
+  await t.mutation(db.enter, { token: alice, day: nextDay });
+  const board = await t.query(db.board, { token: alice, day: nextDay });
+  expect(board?.questions.map((q) => q.text)).toEqual([
+    "Community top vote question",
+    "Community low vote question",
+    prompts(nextDay)[0].text,
+  ]);
+  expect(board?.questions[0].options).toEqual({ left: "Tea", right: "Coffee" });
+
+  // Alice already voted on top & low in Community; playing Today completes cleanly without double-counting.
+  for (let index = 0; index < 3; index++)
+    await t.mutation(db.answer, {
+      day: nextDay,
+      token: alice,
+      index,
+      agree: false,
+      prediction: 50,
+    });
+  expect(await t.run((ctx) => ctx.db.get(top))).toMatchObject({
+    yesCount: 1,
+    noCount: 1,
+    total: 2,
+    featuredDay: nextDay,
+  });
+
+  // Day after next does not repeat graduated polls.
+  const dayAfter = nextDay + 1;
+  vi.setSystemTime(dayAfter * DAY);
+  await t.mutation(db.enter, { token: alice, day: dayAfter });
+  const nextBoard = await t.query(db.board, { token: alice, day: dayAfter });
+  expect(nextBoard?.questions.map((q) => q.text)).toEqual(
+    prompts(dayAfter).map((q) => q.text),
+  );
+});

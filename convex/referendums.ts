@@ -14,7 +14,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex } from "@noble/hashes/utils";
-import { DAY, prompts, insight } from "./game";
+import { DAY, DAILY_COUNT, prompts, insight } from "./game";
 const today = () => Math.floor(Date.now() / DAY);
 const fail = (message: string): never => {
   throw new ConvexError(message);
@@ -83,10 +83,40 @@ const round = (ctx: QueryCtx, day: number) =>
     .query("rounds")
     .withIndex("day", (q) => q.eq("day", day))
     .unique();
-const empty = (day: number) => {
-  const questions = prompts(day);
+async function createRound(ctx: MutationCtx, day: number) {
+  const graduated =
+    day === today()
+      ? await ctx.db
+          .query("referendums")
+          .withIndex("by_graduation", (q) =>
+            q
+              .eq("source", "community")
+              .eq("featuredDay", undefined)
+              .gt("total", 0),
+          )
+          .order("desc")
+          .take(DAILY_COUNT)
+      : [];
+  const questions: { text: string; options?: { left: string; right: string } }[] =
+    [];
+  const polls: Id<"referendums">[] = [];
+  const seen = new Set<string>();
+  for (const poll of graduated) {
+    await ctx.db.patch(poll._id, { featuredDay: day });
+    questions.push({ text: poll.question, options: poll.options });
+    polls.push(poll._id);
+    seen.add(poll.question.toLowerCase());
+  }
+  for (let offset = 0; questions.length < DAILY_COUNT && offset < 5; offset++) {
+    for (const q of prompts(day + offset)) {
+      if (questions.length >= DAILY_COUNT) break;
+      if (seen.has(q.text.toLowerCase())) continue;
+      questions.push(q);
+      seen.add(q.text.toLowerCase());
+    }
+  }
   const size = questions.length;
-  return {
+  const id = await ctx.db.insert("rounds", {
     day,
     questions,
     guessTotals: Array<number>(size).fill(0),
@@ -101,8 +131,13 @@ const empty = (day: number) => {
     shares: 0,
     invited: 0,
     converted: 0,
-  };
-};
+  });
+  const created = await ctx.db.get(id);
+  if (!created) throw Error();
+  await attachPolls(ctx, created, polls);
+  await ctx.db.patch(id, { attached: true });
+  return (await ctx.db.get(id))!;
+}
 const match = (ctx: QueryCtx, invite: string) =>
   ctx.db
     .query("plays")
@@ -158,12 +193,7 @@ export const enter = mutation({
     const old = await play(ctx, p._id, day);
     const ref = friend && friend.player !== p._id ? friend._id : undefined;
     let r = await round(ctx, day);
-    if (!r) {
-      const data = empty(day);
-      const id = await ctx.db.insert("rounds", data);
-      r = await ctx.db.get(id);
-    }
-    if (!r) throw Error();
+    if (!r) r = await createRound(ctx, day);
     const size = r.questions.length;
     if (old && friend) await pair(ctx, old, friend, size);
     if (!r.polls) {
@@ -550,10 +580,18 @@ const voted = (ctx: QueryCtx, id: Id<"referendums">, key: string) =>
     )
     .first();
 // A permanent poll is independent of the daily score snapshot.
-async function attachPolls(ctx: MutationCtx, r: Doc<"rounds">) {
+async function attachPolls(
+  ctx: MutationCtx,
+  r: Doc<"rounds">,
+  preset: Id<"referendums">[] = [],
+) {
   if (r.polls) return r.polls;
   const polls: Id<"referendums">[] = [];
-  for (const q of r.questions) {
+  for (const [i, q] of r.questions.entries()) {
+    if (preset[i]) {
+      polls.push(preset[i]);
+      continue;
+    }
     const key = JSON.stringify([q.text, q.options?.left, q.options?.right]);
     const existing = await ctx.db
       .query("referendums")
@@ -564,6 +602,7 @@ async function attachPolls(ctx: MutationCtx, r: Doc<"rounds">) {
       (await ctx.db.insert("referendums", {
         dailyKey: key,
         source: "daily",
+        featuredDay: r.day,
         question: q.text,
         options: q.options,
         createdAt: r.day * DAY,
@@ -662,7 +701,7 @@ export const promoted = query({
         .withIndex("by_status_createdAt", (q) => q.eq("status", "active"))
         .order("desc")
         .take(10)
-    ).filter((x) => x.closesAt > Date.now());
+    ).filter((x) => x.closesAt > Date.now() && x.featuredDay !== today());
     for (const a of active) {
       const decorated = await decorate(ctx, a, p.key);
       if (!decorated.mine) return decorated;

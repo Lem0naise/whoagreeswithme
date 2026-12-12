@@ -109,6 +109,10 @@ it("plays today’s three with post-vote split guesses, consistent mascots, prom
     fireEvent.click(
       screen.getByRole("button", { name: i === 0 ? /Lock in guess/ : "Skip" }),
     );
+    if (i === 0)
+      expect(
+        await screen.findByLabelText(/Your guess: 50%/),
+      ).toBeTruthy();
     if (i < 2) fireEvent.click(await screen.findByText("Next →"));
   }
   await screen.findByText("got any good questions?");
