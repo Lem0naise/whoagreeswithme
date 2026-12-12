@@ -23,6 +23,24 @@ const hash = (s: string) => bytesToHex(sha256(s));
 const auth = { token: v.string() };
 const game = { ...auth, day: v.number() };
 const choice = v.union(v.literal("yes"), v.literal("no"));
+const archiveSort = v.union(
+  v.literal("popular"),
+  v.literal("latest"),
+  v.literal("agree"),
+  v.literal("disagree"),
+  v.literal("divisive"),
+);
+function pollMetrics(yesCount: number, noCount: number) {
+  const total = yesCount + noCount;
+  return total > 0
+    ? {
+        total,
+        agreeRate: yesCount / total,
+        disagreeRate: noCount / total,
+        closeness: Math.min(yesCount, noCount) / total,
+      }
+    : { total: 0, agreeRate: -1, disagreeRate: -1, closeness: -1 };
+}
 export const session = action({
   args: {},
   handler: async (ctx): Promise<string> => {
@@ -65,33 +83,42 @@ const round = (ctx: QueryCtx, day: number) =>
     .query("rounds")
     .withIndex("day", (q) => q.eq("day", day))
     .unique();
-const empty = (day: number) => ({
-  day,
-  questions: prompts(day),
-  guessTotals: Array<number>(5).fill(0),
-  guessCounts: Array<number>(5).fill(0),
-  nextDay: 0,
-  week: 0,
-  bins: Array<number>(32).fill(0),
-  yes: Array<number>(5).fill(0),
-  n: 0,
-  starts: 0,
-  visits: 0,
-  shares: 0,
-  invited: 0,
-  converted: 0,
-});
+const empty = (day: number) => {
+  const questions = prompts(day);
+  const size = questions.length;
+  return {
+    day,
+    questions,
+    guessTotals: Array<number>(size).fill(0),
+    guessCounts: Array<number>(size).fill(0),
+    nextDay: 0,
+    week: 0,
+    bins: Array<number>(1 << size).fill(0),
+    yes: Array<number>(size).fill(0),
+    n: 0,
+    starts: 0,
+    visits: 0,
+    shares: 0,
+    invited: 0,
+    converted: 0,
+  };
+};
 const match = (ctx: QueryCtx, invite: string) =>
   ctx.db
     .query("plays")
     .withIndex("invite", (q) => q.eq("invite", invite))
     .unique();
-async function pair(ctx: MutationCtx, a: Doc<"plays">, b: Doc<"plays">) {
+async function pair(
+  ctx: MutationCtx,
+  a: Doc<"plays">,
+  b: Doc<"plays">,
+  total: number,
+) {
   if (
     a.player === b.player ||
     a.day !== b.day ||
-    a.choices.length !== 5 ||
-    b.choices.length !== 5
+    a.choices.length !== total ||
+    b.choices.length !== total
   )
     return;
   const score = a.choices.filter((c, i) => c === b.choices[i]).length;
@@ -111,6 +138,7 @@ async function pair(ctx: MutationCtx, a: Doc<"plays">, b: Doc<"plays">) {
         other: y.player,
         day: x.day,
         score,
+        total,
       });
   }
 }
@@ -128,7 +156,6 @@ export const enter = mutation({
     if (day !== today() && (!friend || day > today() || day < today() - 30))
       fail("This round has closed.");
     const old = await play(ctx, p._id, day);
-    if (old && friend) await pair(ctx, old, friend);
     const ref = friend && friend.player !== p._id ? friend._id : undefined;
     let r = await round(ctx, day);
     if (!r) {
@@ -137,6 +164,8 @@ export const enter = mutation({
       r = await ctx.db.get(id);
     }
     if (!r) throw Error();
+    const size = r.questions.length;
+    if (old && friend) await pair(ctx, old, friend, size);
     if (!r.polls) {
       await attachPolls(ctx, r);
       await ctx.db.patch(r._id, { attached: true });
@@ -150,13 +179,13 @@ export const enter = mutation({
         predictions: [],
         ref,
       });
-    else if (ref && (!old.ref || old.choices.length < 5))
+    else if (ref && (!old.ref || old.choices.length < size))
       await ctx.db.patch(old._id, { ref });
     if (!old || (!old.ref && ref))
       await ctx.db.patch(r._id, {
         visits: r.visits + Number(!old),
         invited: r.invited + Number(!!ref),
-        converted: r.converted + Number(!!ref && old?.choices.length === 5),
+        converted: r.converted + Number(!!ref && old?.choices.length === size),
       });
   },
 });
@@ -171,11 +200,12 @@ export const answer = mutation({
     const p = await player(ctx, token),
       s = await play(ctx, p._id, day),
       r = await round(ctx, day);
+    const size = r?.questions.length ?? 0;
     if (
       !s ||
       !r ||
       index !== s.choices.length ||
-      index >= 5 ||
+      index >= size ||
       !Number.isInteger(prediction) ||
       prediction < -1 ||
       prediction > 100
@@ -191,11 +221,11 @@ export const answer = mutation({
       predictions: [...s.predictions, prediction],
     });
     if (index === 0) await ctx.db.patch(r._id, { starts: r.starts + 1 });
-    if (index === 4) {
+    if (index === size - 1) {
       if (!live) await ctx.db.patch(s._id, { late: true });
       if (s.ref) {
         const host = await ctx.db.get(s.ref);
-        if (host) await pair(ctx, { ...s, choices }, host);
+        if (host) await pair(ctx, { ...s, choices }, host, size);
       }
       const bins = r.bins.slice(),
         yes = r.yes.slice(),
@@ -210,9 +240,9 @@ export const answer = mutation({
         });
         for (const lag of [1, 7]) {
           const prev = await play(ctx, p._id, day - lag);
-          if (prev?.choices.length === 5 && !prev.late) {
+          if (prev && !prev.late) {
             const prior = await round(ctx, day - lag);
-            if (prior)
+            if (prior && prev.choices.length === prior.questions.length)
               await ctx.db.patch(
                 prior._id,
                 lag === 1
@@ -245,8 +275,8 @@ export const share = mutation({
     const p = await player(ctx, token),
       s = await play(ctx, p._id, day),
       r = await round(ctx, day);
-    if (!r || !s || s.choices.length !== 5 || day < today() - 30)
-      return fail("Finish the five first.");
+    if (!r || !s || s.choices.length !== r.questions.length || day < today() - 30)
+      return fail("Finish today’s questions first.");
     if (!s.shared) await ctx.db.patch(r._id, { shares: r.shares + 1 });
     const invite = hash(token + ":" + s._id).slice(0, 32);
     await ctx.db.patch(s._id, { invite, shared: true });
@@ -278,7 +308,7 @@ export const board = query({
       s = await play(ctx, p._id, day),
       r = await round(ctx, day);
     if (!s || !r) return null;
-    const done = s.choices.length === 5;
+    const done = s.choices.length === r.questions.length;
     if (
       invite &&
       (day < today() - 30 || (await match(ctx, invite))?.day !== day)
@@ -316,14 +346,15 @@ export const board = query({
         ? await Promise.all(
             r.polls.slice(0, s.choices.length).map(async (id) => {
               const poll = await ctx.db.get(id);
-              if (!poll) return fail("Poll unavailable.");
-              return {
-                id,
-                question: poll.question,
-                options: poll.options,
-                yesCount: poll.yesCount,
-                noCount: poll.noCount,
-              };
+              return poll
+                ? {
+                    id,
+                    question: poll.question,
+                    options: poll.options,
+                    yesCount: poll.yesCount,
+                    noCount: poll.noCount,
+                  }
+                : null;
             }),
           )
         : [],
@@ -338,6 +369,7 @@ export const board = query({
       responses: responses.map((x) => ({
         name: alias(p._id, x.other),
         score: x.score,
+        total: x.total ?? r.questions.length,
       })),
     };
   },
@@ -356,19 +388,25 @@ export const profile = query({
       .withIndex("owner", (q) => q.eq("owner", p._id))
       .order("desc")
       .take(300);
+    const resolvedDays = (
+      await Promise.all(
+        recent
+          .filter((s) => !s.late)
+          .map(async (s) => {
+            const r = await round(ctx, s.day);
+            return r && s.choices.length === r.questions.length
+              ? { day: s.day, results: stats(s, r) }
+              : null;
+          }),
+      )
+    ).filter((d): d is NonNullable<typeof d> => d !== null);
     return {
       matches: matches.map((m) => ({
         name: alias(p._id, m.other),
         score: m.score,
+        total: m.total ?? 5,
       })),
-      days: await Promise.all(
-        recent
-          .filter((s) => s.choices.length === 5 && !s.late)
-          .map(async (s) => {
-            const r = await round(ctx, s.day);
-            return { day: s.day, results: r ? stats(s, r) : [] };
-          }),
-      ),
+      days: resolvedDays,
     };
   },
 });
@@ -480,36 +518,24 @@ export const submitQuestion = mutation({
       )
         fail("Use two different answers, up to 18 characters each. No links.");
     }
-    if (p.lastSubmit && Date.now() - p.lastSubmit < 3600000)
-      fail("One suggestion per hour, please.");
-    await ctx.db.insert("inbox", { text, options, player: p._id });
-    await ctx.db.patch(p._id, { lastSubmit: Date.now() });
+    const now = Date.now();
+    if (p.lastSubmit && now - p.lastSubmit < 3600000)
+      fail("One question per hour, please.");
+    const id = await ctx.db.insert("referendums", {
+      source: "community",
+      question: text,
+      options,
+      createdAt: now,
+      closesAt: now + DAY,
+      status: "active",
+      yesCount: 0,
+      noCount: 0,
+      ...pollMetrics(0, 0),
+    });
+    await ctx.db.patch(p._id, { lastSubmit: now });
+    return id;
   },
 });
-export const review = internalMutation({
-  args: { id: v.id("inbox"), accept: v.boolean() },
-  handler: async (ctx, { id, accept }) => {
-    const item = await ctx.db.get(id);
-    if (!item) return;
-    if (accept)
-      await ctx.db.insert("questionSubmissions", {
-        text: item.text,
-        options: item.options,
-        createdAt: Date.now(),
-        status: "pending",
-        yesCount: 0,
-        noCount: 0,
-      });
-    await ctx.db.delete(id);
-  },
-});
-const approval = (ctx: QueryCtx, id: Id<"questionSubmissions">, key: string) =>
-  ctx.db
-    .query("questionApprovals")
-    .withIndex("by_question_voter", (q) =>
-      q.eq("questionId", id).eq("voterKey", key),
-    )
-    .first();
 const voted = (ctx: QueryCtx, id: Id<"referendums">, key: string) =>
   ctx.db
     .query("votes")
@@ -531,6 +557,7 @@ async function attachPolls(ctx: MutationCtx, r: Doc<"rounds">) {
       existing?._id ??
       (await ctx.db.insert("referendums", {
         dailyKey: key,
+        source: "daily",
         topic: q.topic,
         question: q.text,
         options: q.options,
@@ -539,6 +566,7 @@ async function attachPolls(ctx: MutationCtx, r: Doc<"rounds">) {
         status: "historic",
         yesCount: 0,
         noCount: 0,
+        ...pollMetrics(0, 0),
       }));
     polls.push(id);
   }
@@ -555,10 +583,7 @@ async function record(
   const a = await ctx.db.get(id);
   if (!a) return fail("Poll unavailable.");
   const prior = await voted(ctx, id, key);
-  if (
-    prior ||
-    (a.sourceQuestionId && (await approval(ctx, a.sourceQuestionId, key)))
-  ) {
+  if (prior) {
     if (source === "archive") fail("Already voted.");
     return;
   }
@@ -568,11 +593,12 @@ async function record(
     choice: yes ? "yes" : "no",
     createdAt: Date.now(),
   });
-  const total = a.yesCount + a.noCount + 1;
+  const yesCount = a.yesCount + Number(yes);
+  const noCount = a.noCount + Number(!yes);
   await ctx.db.patch(id, {
-    yesCount: a.yesCount + Number(yes),
-    noCount: a.noCount + Number(!yes),
-    total,
+    yesCount,
+    noCount,
+    ...pollMetrics(yesCount, noCount),
   });
   if (source === "archive" && a.closesAt <= Date.now()) {
     const existing = await ctx.db
@@ -585,29 +611,32 @@ async function record(
   }
 }
 async function decorate(ctx: QueryCtx, a: Doc<"referendums">, key: string) {
-  const mine = (
-    (await voted(ctx, a._id, key)) ??
-    (a.sourceQuestionId ? await approval(ctx, a.sourceQuestionId, key) : null)
-  )?.choice;
+  const mine = (await voted(ctx, a._id, key))?.choice;
   return { ...a, mine };
 }
 export const archive = query({
   args: {
     ...auth,
     term: v.string(),
-    popular: v.boolean(),
+    sort: archiveSort,
     paginationOpts: paginationOptsValidator,
   },
-  handler: async (ctx, { token, term, popular, paginationOpts }) => {
+  handler: async (ctx, { token, term, sort, paginationOpts }) => {
     const p = await player(ctx, token);
     const base = ctx.db.query("referendums");
     const search = term.trim().slice(0, 80);
     const rows = await (
       search
         ? base.withSearchIndex("search", (q) => q.search("question", search))
-        : popular
-          ? base.withIndex("total").order("desc")
-          : base.withIndex("by_closesAt").order("desc")
+        : sort === "agree"
+          ? base.withIndex("agreeRate").order("desc")
+          : sort === "disagree"
+            ? base.withIndex("disagreeRate").order("desc")
+            : sort === "divisive"
+              ? base.withIndex("closeness").order("desc")
+              : sort === "latest"
+                ? base.withIndex("by_closesAt").order("desc")
+                : base.withIndex("total").order("desc")
     ).paginate({
       ...paginationOpts,
       numItems: Math.min(30, paginationOpts.numItems),
@@ -622,12 +651,18 @@ export const promoted = query({
   args: auth,
   handler: async (ctx, { token }) => {
     const p = await player(ctx, token);
-    const active = await ctx.db
-      .query("referendums")
-      .withIndex("by_status", (q) => q.eq("status", "active"))
-      .take(5);
-    const a = active.find((x) => x.closesAt > Date.now());
-    return a ? decorate(ctx, a, p.key) : null;
+    const active = (
+      await ctx.db
+        .query("referendums")
+        .withIndex("by_status_createdAt", (q) => q.eq("status", "active"))
+        .order("desc")
+        .take(10)
+    ).filter((x) => x.closesAt > Date.now());
+    for (const a of active) {
+      const decorated = await decorate(ctx, a, p.key);
+      if (!decorated.mine) return decorated;
+    }
+    return active[0] ? decorate(ctx, active[0], p.key) : null;
   },
 });
 export const comeback = query({
@@ -672,92 +707,46 @@ async function backfill(ctx: MutationCtx) {
   }
   for (const a of await ctx.db
     .query("referendums")
-    .withIndex("total", (q) => q.eq("total", undefined))
+    .withIndex("closeness", (q) => q.eq("closeness", undefined))
     .take(40))
-    await ctx.db.patch(a._id, { total: a.yesCount + a.noCount });
+    await ctx.db.patch(a._id, pollMetrics(a.yesCount, a.noCount));
+  for (const a of await ctx.db
+    .query("referendums")
+    .withIndex("by_source_createdAt", (q) => q.eq("source", undefined))
+    .take(40))
+    await ctx.db.patch(a._id, { source: a.topic ? "daily" : "community" });
 }
 
 async function maintain(ctx: MutationCtx) {
   const now = Date.now();
   const active = await ctx.db
     .query("referendums")
-    .withIndex("by_status", (q) => q.eq("status", "active"))
-    .take(5);
+    .withIndex("by_status_createdAt", (q) => q.eq("status", "active"))
+    .take(50);
   for (const a of active)
     if (a.closesAt <= now) await ctx.db.patch(a._id, { status: "historic" });
-  const slots = 5 - active.filter((a) => a.closesAt > now).length;
-  if (slots) {
-    const queue = await ctx.db
-      .query("questionSubmissions")
-      .withIndex("by_status", (q) => q.eq("status", "approved"))
-      .take(slots);
-    for (const a of queue) {
-      await ctx.db.insert("referendums", {
-        total: a.yesCount + a.noCount,
-        question: a.text,
-        options: a.options,
-        createdAt: now,
-        closesAt: now + DAY,
-        status: "active",
-        yesCount: a.yesCount,
-        noCount: a.noCount,
-        sourceQuestionId: a._id,
-      });
-      await ctx.db.patch(a._id, { status: "promoted" });
-    }
-  }
 }
 export const maintainInternal = internalMutation({
   args: {},
   handler: async (ctx) => {
+    const now = Date.now();
     await maintain(ctx);
     await backfill(ctx);
     for (const limit of await ctx.db
       .query("limits")
-      .withIndex("minute", (q) =>
-        q.lt("minute", Math.floor(Date.now() / 60000) - 1),
-      )
+      .withIndex("minute", (q) => q.lt("minute", Math.floor(now / 60000) - 1))
       .take(30))
       await ctx.db.delete(limit._id);
-    const pending = await ctx.db
-      .query("questionSubmissions")
-      .withIndex("by_status", (q) => q.eq("status", "pending"))
-      .take(30);
-    for (const a of pending)
-      if (a.createdAt < Date.now() - 7 * DAY) {
-        for (const row of await ctx.db
-          .query("questionApprovals")
-          .withIndex("by_question", (q) => q.eq("questionId", a._id))
-          .take(20))
-          await ctx.db.delete(row._id);
-        await ctx.db.delete(a._id);
-      }
-  },
-});
-export const approveQuestion = mutation({
-  args: { ...auth, id: v.id("questionSubmissions"), choice },
-  handler: async (ctx, { token, id, choice }) => {
-    const p = await player(ctx, token),
-      a = await ctx.db.get(id);
-    if (
-      !a ||
-      a.status !== "pending" ||
-      a.createdAt < Date.now() - 7 * DAY ||
-      (await approval(ctx, id, p.key))
-    )
-      return fail("Already voted or closed.");
-    await ctx.db.insert("questionApprovals", {
-      questionId: id,
-      voterKey: p.key,
-      choice,
-      createdAt: Date.now(),
-    });
-    await ctx.db.patch(id, {
-      yesCount: a.yesCount + Number(choice === "yes"),
-      noCount: a.noCount + Number(choice === "no"),
-      status: a.yesCount + a.noCount >= 9 ? "approved" : "pending",
-    });
-    await maintain(ctx);
+    for (const limit of await ctx.db
+      .query("adminLimits")
+      .withIndex("minute", (q) => q.lt("minute", Math.floor(now / 60000) - 1))
+      .take(30))
+      await ctx.db.delete(limit._id);
+    for (const sess of await ctx.db
+      .query("adminSessions")
+      .withIndex("expiresAt", (q) => q.lte("expiresAt", now))
+      .take(50))
+      await ctx.db.delete(sess._id);
   },
 });
 export const vote = mutation({
@@ -768,45 +757,24 @@ export const vote = mutation({
   },
 });
 export const community = query({
-  args: { ...auth, poll: v.string(), before: v.number() },
-  handler: async (ctx, { token, poll, before }) => {
+  args: { ...auth, poll: v.string() },
+  handler: async (ctx, { token, poll }) => {
     const p = await player(ctx, token);
     const id = ctx.db.normalizeId("referendums", poll);
     const pinned = id ? await ctx.db.get(id) : null;
-    const live = await ctx.db
-      .query("referendums")
-      .withIndex("by_status", (q) => q.eq("status", "active"))
-      .take(5);
-    const pending = await ctx.db
-      .query("questionSubmissions")
-      .withIndex("by_status", (q) => q.eq("status", "pending"))
-      .order("desc")
-      .take(20);
-    const history = await ctx.db
-      .query("referendums")
-      .withIndex("by_closesAt", (q) =>
-        q.lt("closesAt", Math.min(before, Date.now())),
-      )
-      .order("desc")
-      .take(20);
+    const now = Date.now();
+    const live = (
+      await ctx.db
+        .query("referendums")
+        .withIndex("by_status_createdAt", (q) => q.eq("status", "active"))
+        .order("desc")
+        .take(30)
+    ).filter((a) => a.closesAt > now);
     return {
-      history,
       live: await Promise.all(
-        (poll ? (pinned ? [pinned] : []) : live).map(async (a) => ({
-          ...a,
-          mine: (
-            (await voted(ctx, a._id, p.key)) ??
-            (a.sourceQuestionId
-              ? await approval(ctx, a.sourceQuestionId, p.key)
-              : null)
-          )?.choice,
-        })),
-      ),
-      pending: await Promise.all(
-        pending.map(async (a) => ({
-          ...a,
-          mine: (await approval(ctx, a._id, p.key))?.choice,
-        })),
+        (poll ? (pinned ? [pinned] : []) : live).map((a) =>
+          decorate(ctx, a, p.key),
+        ),
       ),
     };
   },
@@ -816,5 +784,161 @@ export const preview = query({
   handler: async (ctx, { poll }) => {
     const id = ctx.db.normalizeId("referendums", poll);
     return id ? (await ctx.db.get(id))?.question : null;
+  },
+});
+
+function equalHex(a: string, b: string) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+async function requireAdmin(ctx: QueryCtx, adminToken: string) {
+  if (adminToken.length !== 64) fail("Unauthorized");
+  const session = await ctx.db
+    .query("adminSessions")
+    .withIndex("tokenHash", (q) => q.eq("tokenHash", hash(adminToken)))
+    .unique();
+  if (!session || session.expiresAt <= Date.now()) fail("Unauthorized");
+  return session;
+}
+export const checkAdminAttempt = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const minute = Math.floor(Date.now() / 60000);
+    const row = await ctx.db
+      .query("adminLimits")
+      .withIndex("minute", (q) => q.eq("minute", minute))
+      .first();
+    if (row) {
+      if (row.n >= 10) fail("Too many login attempts. Wait a minute.");
+      await ctx.db.patch(row._id, { n: row.n + 1 });
+    } else await ctx.db.insert("adminLimits", { minute, n: 1 });
+  },
+});
+export const createAdminSession = internalMutation({
+  args: { tokenHash: v.string() },
+  handler: async (ctx, { tokenHash }) => {
+    await ctx.db.insert("adminSessions", {
+      tokenHash,
+      expiresAt: Date.now() + 7 * DAY,
+    });
+  },
+});
+export const adminLogin = action({
+  args: { password: v.string() },
+  handler: async (ctx, { password }): Promise<string> => {
+    const expected = process.env.ADMIN_PASSWORD;
+    if (!expected)
+      return fail(
+        "Review login is not configured. Set ADMIN_PASSWORD in Convex env.",
+      );
+    await ctx.runMutation(internal.referendums.checkAdminAttempt, {});
+    if (!equalHex(hash(password), hash(expected)))
+      return fail("Wrong password.");
+    const token = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+    await ctx.runMutation(internal.referendums.createAdminSession, {
+      tokenHash: hash(token),
+    });
+    return token;
+  },
+});
+export const adminLogout = mutation({
+  args: { adminToken: v.string() },
+  handler: async (ctx, { adminToken }) => {
+    if (adminToken.length !== 64) return;
+    const session = await ctx.db
+      .query("adminSessions")
+      .withIndex("tokenHash", (q) => q.eq("tokenHash", hash(adminToken)))
+      .unique();
+    if (session) await ctx.db.delete(session._id);
+  },
+});
+export const reviewSession = query({
+  args: { adminToken: v.string() },
+  handler: async (ctx, { adminToken }) => {
+    if (adminToken.length !== 64) return false;
+    const session = await ctx.db
+      .query("adminSessions")
+      .withIndex("tokenHash", (q) => q.eq("tokenHash", hash(adminToken)))
+      .unique();
+    return Boolean(session && session.expiresAt > Date.now());
+  },
+});
+export const reviewList = query({
+  args: {
+    adminToken: v.string(),
+    term: v.string(),
+    filter: v.union(v.literal("community"), v.literal("live"), v.literal("all")),
+    paginationOpts: paginationOptsValidator,
+  },
+  handler: async (ctx, { adminToken, term, filter, paginationOpts }) => {
+    await requireAdmin(ctx, adminToken);
+    const base = ctx.db.query("referendums");
+    const search = term.trim().slice(0, 80);
+    return (
+      search
+        ? base.withSearchIndex("search", (q) => {
+            const s = q.search("question", search);
+            if (filter === "community") return s.eq("source", "community");
+            if (filter === "live") return s.eq("status", "active");
+            return s;
+          })
+        : filter === "live"
+          ? base
+              .withIndex("by_status_createdAt", (q) => q.eq("status", "active"))
+              .order("desc")
+          : filter === "community"
+            ? base
+                .withIndex("by_source_createdAt", (q) =>
+                  q.eq("source", "community"),
+                )
+                .order("desc")
+            : base.withIndex("by_createdAt").order("desc")
+    ).paginate({
+      ...paginationOpts,
+      numItems: Math.min(30, paginationOpts.numItems),
+    });
+  },
+});
+export const cleanupPollVotes = internalMutation({
+  args: { id: v.id("referendums") },
+  handler: async (ctx, { id }) => {
+    const batch = await ctx.db
+      .query("votes")
+      .withIndex("by_referendum", (q) => q.eq("referendumId", id))
+      .take(200);
+    for (const v of batch) await ctx.db.delete(v._id);
+    if (batch.length === 200)
+      await ctx.scheduler.runAfter(
+        0,
+        internal.referendums.cleanupPollVotes,
+        { id },
+      );
+  },
+});
+export const removePoll = mutation({
+  args: { adminToken: v.string(), id: v.id("referendums") },
+  handler: async (ctx, { adminToken, id }) => {
+    await requireAdmin(ctx, adminToken);
+    const poll = await ctx.db.get(id);
+    if (!poll) return;
+    await ctx.db.delete(id);
+    const acts = await ctx.db
+      .query("activity")
+      .withIndex("by_poll", (q) => q.eq("poll", id))
+      .take(100);
+    for (const a of acts) await ctx.db.delete(a._id);
+    const votes = await ctx.db
+      .query("votes")
+      .withIndex("by_referendum", (q) => q.eq("referendumId", id))
+      .take(200);
+    for (const v of votes) await ctx.db.delete(v._id);
+    if (votes.length === 200)
+      await ctx.scheduler.runAfter(
+        0,
+        internal.referendums.cleanupPollVotes,
+        { id },
+      );
   },
 });

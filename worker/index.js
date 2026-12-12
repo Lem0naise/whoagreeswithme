@@ -59,7 +59,7 @@ export default {
       url.protocol = "https:";
       return Response.redirect(url.href, 308);
     }
-    if (!["/", "/card.png"].includes(url.pathname))
+    if (!["/", "/review", "/card.png"].includes(url.pathname))
       return env.ASSETS.fetch(request);
     const card = new URL("/card.png", url);
     const poll = url.searchParams.get("poll");
@@ -72,14 +72,14 @@ export default {
       const cached = await caches.default.match(card.href);
       if (cached) return cached;
     }
-    let title = "Five opinions. Where do you stand?";
+    let title = "Three questions. Where do you stand?";
     if (isPoll)
       title =
         (await client
           .query(api.referendums.preview, { poll })
           .catch(() => null)) || title;
     else if (card.searchParams.has("invite"))
-      title = "How many of my five answers will you match?";
+      title = "How many of my answers will you match?";
     if (png) {
       const response = new Response(await image(title), {
         headers: {
@@ -91,7 +91,11 @@ export default {
       return response;
     }
     const html = await env.ASSETS.fetch(new URL("/", url));
-    const meta = `<meta property="og:title" content="${escape(title)}"><meta property="og:image" content="${escape(card.href)}"><meta property="og:type" content="website"><meta name="twitter:card" content="summary_large_image">`;
+    const robots =
+      url.pathname === "/review"
+        ? '<meta name="robots" content="noindex,nofollow">'
+        : "";
+    const meta = `${robots}<meta property="og:title" content="${escape(title)}"><meta property="og:image" content="${escape(card.href)}"><meta property="og:type" content="website"><meta name="twitter:card" content="summary_large_image">`;
     return new Response(
       (await html.text()).replace("</head>", () => meta + "</head>"),
       {

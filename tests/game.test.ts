@@ -7,7 +7,10 @@ const modules = import.meta.glob("../convex/**/*.ts");
 const db = api.referendums;
 const setup = () => convexTest(schema, modules);
 const day = Math.floor(Date.now() / DAY);
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
 async function join(t: ReturnType<typeof setup>, invite?: string) {
   const token = await t.action(db.session, {});
   const args = { day, token, invite };
@@ -19,7 +22,7 @@ async function finish(
   args: Awaited<ReturnType<typeof join>>,
   agree = true,
 ) {
-  for (let index = 0; index < 5; index++)
+  for (let index = 0; index < 3; index++)
     await t.mutation(db.answer, {
       ...{ day, token: args.token },
       index,
@@ -27,20 +30,20 @@ async function finish(
       prediction: 50,
     });
 }
-it("has five statements every day and accurate tie handling", () => {
+it("has three unique questions every day and accurate tie handling", () => {
   for (let i = 0; i < 365; i++)
-    expect(new Set(prompts(day + i).map((p) => p.text)).size).toBe(5);
+    expect(new Set(prompts(day + i).map((p) => p.text)).size).toBe(3);
   expect(verdict(0, 0)).toBe("No votes");
   expect(verdict(1, 2)).toBe("Tie");
   expect(verdict(500, 1001)).toBe("Disagree");
 });
 it("suppresses small and noisy associations", () => {
-  const bins = Array(32).fill(0);
-  bins[0] = bins[17] = 40;
+  const bins = Array(8).fill(0);
+  bins[0] = bins[5] = 40;
   expect(insight(bins)).toBeNull();
-  bins[1] = bins[16] = 40;
+  bins[1] = bins[4] = 40;
   expect(insight(bins)).toBeNull();
-  bins[0] = bins[17] = 160;
+  bins[0] = bins[5] = 160;
   expect(insight(bins)?.difference).toBe(60);
 });
 it("rejects forgery, duplicates and invalid guesses", async () => {
@@ -66,7 +69,7 @@ it("reveals a comparison only after both finish and scores predictions", async (
   expect((await t.query(db.board, b))?.friend).toBeNull();
   await finish(t, b, false);
   const board = await t.query(db.board, b);
-  expect(board?.friend).toEqual(Array(5).fill(true));
+  expect(board?.friend).toEqual(Array(3).fill(true));
   expect(board?.results[0].score).toBe(100);
   expect((await t.query(db.board, a))?.responses[0].score).toEqual(0);
   expect(
@@ -84,31 +87,22 @@ it("keeps late challenges out of final tallies", async () => {
   await finish(t, b, false);
   expect((await t.query(db.explore, { before: day + 1 }))[0].n).toBe(1);
 });
-it("moderates, limits submissions, promotes at ten, preserves votes and stable links", async () => {
+it("publishes community polls straight to live, rate-limits, expires after 24h and preserves links", async () => {
   const t = setup(),
     a = await join(t);
   const form = { token: a.token, text: "Toast should be burnt." };
-  await t.mutation(db.submitQuestion, form);
+  const id = await t.mutation(db.submitQuestion, form);
   await expect(t.mutation(db.submitQuestion, form)).rejects.toThrow();
-  const read = () =>
-    t.query(db.community, { token: a.token, poll: "", before: Date.now() });
-  expect((await read()).pending).toHaveLength(0);
-  const id = await t.run(
-    async (ctx) => (await ctx.db.query("inbox").first())!._id,
-  );
-  await t.mutation(internal.referendums.review, { id, accept: true });
-  const q = (await read()).pending[0];
-  for (let i = 0; i < 10; i++)
-    await t.mutation(db.approveQuestion, {
-      token: i ? (await join(t)).token : a.token,
-      id: q._id,
-      choice: "no",
-    });
+  const read = () => t.query(db.community, { token: a.token, poll: "" });
   const live = (await read()).live[0];
-  expect(live.noCount).toBe(10);
+  expect(live._id).toBe(id);
+  expect(live.question).toBe(form.text);
+  expect(live.status).toBe("active");
+  await t.mutation(db.vote, { token: a.token, id: live._id, choice: "no" });
   await expect(
     t.mutation(db.vote, { token: a.token, id: live._id, choice: "yes" }),
   ).rejects.toThrow();
+  expect((await read()).live[0].noCount).toBe(1);
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(Date.now() + DAY + 1);
   await t.mutation(internal.referendums.maintainInternal, {});
@@ -129,7 +123,7 @@ it("counts returning players and repeat matches once per day", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime((day + 1) * DAY);
   await t.mutation(db.enter, { ...a, day: day + 1 });
-  for (let index = 0; index < 5; index++)
+  for (let index = 0; index < 3; index++)
     await t.mutation(db.answer, {
       day: day + 1,
       token: a.token,
@@ -167,7 +161,7 @@ it("allows returning friends to compare, prevents expired links and ignores late
   await expect(t.mutation(db.enter, b)).rejects.toThrow();
   expect(await t.query(db.board, b)).toBeNull();
 });
-it("expires old pending questions and blocks public links in submissions", async () => {
+it("blocks public links in community submissions", async () => {
   const t = setup(),
     a = await join(t);
   await expect(
@@ -176,17 +170,6 @@ it("expires old pending questions and blocks public links in submissions", async
       text: "Go to https://example.com",
     }),
   ).rejects.toThrow();
-  const id = await t.run((ctx) =>
-    ctx.db.insert("questionSubmissions", {
-      status: "pending",
-      createdAt: Date.now() - 8 * DAY,
-      text: "Old suggestion",
-      yesCount: 0,
-      noCount: 0,
-    }),
-  );
-  await t.mutation(internal.referendums.maintainInternal, {});
-  expect(await t.run((ctx) => ctx.db.get(id))).toBeNull();
 });
 
 it("counts incomplete games immediately and resurfaces popular old polls without changing the original round", async () => {
@@ -199,12 +182,15 @@ it("counts incomplete games immediately and resurfaces popular old polls without
     agree: true,
     prediction: -1,
   });
-  const last = (await t.query(db.board, a))!.answers[0];
+  const last = (await t.query(db.board, a))!.answers[0]!;
   expect(last.yesCount).toBe(1);
-  const archive = (term = "") =>
+  const archive = (
+    term = "",
+    sort: "popular" | "latest" | "agree" | "disagree" | "divisive" = "popular",
+  ) =>
     t.query(db.archive, {
       term,
-      popular: true,
+      sort,
       token: a.token,
       paginationOpts: { numItems: 10, cursor: null },
     });
@@ -227,7 +213,7 @@ it("counts incomplete games immediately and resurfaces popular old polls without
   expect((await t.query(db.comeback, { token: a.token }))?.noCount).toBe(3);
   expect((await t.query(db.explore, { before: day + 1 }))[0].n).toBe(0);
 });
-it("preserves labels through moderation and promotion", async () => {
+it("preserves custom labels on immediate community polls", async () => {
   const t = setup(),
     { token } = await join(t);
   const text = "Choose a side",
@@ -240,32 +226,158 @@ it("preserves labels through moderation and promotion", async () => {
     }),
   ).rejects.toThrow();
   await t.mutation(db.submitQuestion, { token, text, options });
-  const id = await t.run(
-    async (ctx) => (await ctx.db.query("inbox").first())!._id,
-  );
-  await t.mutation(internal.referendums.review, { id, accept: true });
-  const pending = (
-    await t.query(db.community, { token, poll: "", before: Date.now() })
-  ).pending[0];
-  for (let i = 0; i < 10; i++)
-    await t.mutation(db.approveQuestion, {
-      token: await t.action(db.session, {}),
-      id: pending._id,
-      choice: "yes",
-    });
-  const live = (
-    await t.query(db.community, { token, poll: "", before: Date.now() })
-  ).live[0];
+  const live = (await t.query(db.community, { token, poll: "" })).live[0];
   expect(live.options).toEqual(options);
-  expect(live.yesCount).toBe(10);
+  expect(live.source).toBe("community");
 });
-it("keeps two pick-one questions in each new round", () => {
+it("protects the review page with a password and removes inappropriate polls cleanly", async () => {
+  const t = setup(),
+    a = await join(t);
+  const badId = await t.mutation(db.submitQuestion, {
+    token: a.token,
+    text: "Inappropriate community post",
+  });
+  await t.mutation(db.vote, { token: a.token, id: badId, choice: "yes" });
+
+  await expect(
+    t.action(db.adminLogin, { password: "secret" }),
+  ).rejects.toThrow(/not configured/i);
+
+  vi.stubEnv("ADMIN_PASSWORD", "top-secret-pass");
+  await expect(
+    t.action(db.adminLogin, { password: "wrong" }),
+  ).rejects.toThrow(/Wrong password/);
+  await expect(
+    t.query(db.reviewList, {
+      adminToken: "fake",
+      term: "",
+      filter: "community",
+      paginationOpts: { numItems: 10, cursor: null },
+    }),
+  ).rejects.toThrow();
+  await expect(
+    t.mutation(db.removePoll, { adminToken: "fake", id: badId }),
+  ).rejects.toThrow();
+
+  const adminToken = await t.action(db.adminLogin, {
+    password: "top-secret-pass",
+  });
+  expect(await t.query(db.reviewSession, { adminToken })).toBe(true);
+
+  const list = await t.query(db.reviewList, {
+    adminToken,
+    term: "",
+    filter: "community",
+    paginationOpts: { numItems: 10, cursor: null },
+  });
+  expect(list.page.some((p) => p._id === badId)).toBe(true);
+
+  await t.mutation(db.removePoll, { adminToken, id: badId });
+  expect(await t.run((ctx) => ctx.db.get(badId))).toBeNull();
+  expect(
+    await t.run((ctx) =>
+      ctx.db
+        .query("votes")
+        .withIndex("by_referendum", (q) => q.eq("referendumId", badId))
+        .collect(),
+    ),
+  ).toHaveLength(0);
+  expect((await t.query(db.community, { token: a.token, poll: "" })).live).toHaveLength(0);
+
+  await t.mutation(db.adminLogout, { adminToken });
+  expect(await t.query(db.reviewSession, { adminToken })).toBe(false);
+  await expect(
+    t.mutation(db.removePoll, { adminToken, id: badId }),
+  ).rejects.toThrow();
+});
+it("keeps one pick-one question in each new round of three", () => {
   for (let i = 0; i < 100; i++) {
     const list = prompts(day + i);
-    expect(list.filter((q) => q.options)).toHaveLength(2);
+    expect(list).toHaveLength(3);
+    expect(list.filter((q) => q.options)).toHaveLength(1);
     expect(list[0].options).toBeUndefined();
-    expect(list[4].options).toBeUndefined();
+    expect(list[1].options).toBeDefined();
+    expect(list[2].options).toBeUndefined();
   }
+});
+it("sorts explore polls by highest agree, highest disagree, and most divisive", async () => {
+  const t = setup();
+  const viewer = await join(t);
+  const voters = await Promise.all(
+    Array.from({ length: 10 }, () => t.action(db.session, {})),
+  );
+  const polls = await t.run(async (ctx) => {
+    const now = Date.now();
+    const make = (question: string) =>
+      ctx.db.insert("referendums", {
+        question,
+        createdAt: now,
+        closesAt: now + DAY,
+        status: "historic",
+        yesCount: 0,
+        noCount: 0,
+        total: 0,
+        agreeRate: -1,
+        disagreeRate: -1,
+        closeness: -1,
+      });
+    return {
+      agree: await make("Mostly agree"),
+      disagree: await make("Mostly disagree"),
+      split: await make("Evenly split"),
+      empty: await make("Unvoted poll"),
+    };
+  });
+  // Mostly agree: 9 yes, 1 no
+  for (let i = 0; i < 10; i++)
+    await t.mutation(db.vote, {
+      token: voters[i],
+      id: polls.agree,
+      choice: i < 9 ? "yes" : "no",
+    });
+  // Mostly disagree: 1 yes, 9 no
+  for (let i = 0; i < 10; i++)
+    await t.mutation(db.vote, {
+      token: voters[i],
+      id: polls.disagree,
+      choice: i < 1 ? "yes" : "no",
+    });
+  // Evenly split: 5 yes, 5 no
+  for (let i = 0; i < 10; i++)
+    await t.mutation(db.vote, {
+      token: voters[i],
+      id: polls.split,
+      choice: i < 5 ? "yes" : "no",
+    });
+  const fetchSort = (
+    sort: "popular" | "latest" | "agree" | "disagree" | "divisive",
+  ) =>
+    t
+      .query(db.archive, {
+        token: viewer.token,
+        term: "",
+        sort,
+        paginationOpts: { numItems: 20, cursor: null },
+      })
+      .then((res) => res.page.map((p) => p.question));
+
+  const byAgree = await fetchSort("agree");
+  expect(byAgree[0]).toBe("Mostly agree");
+  expect(byAgree[1]).toBe("Evenly split");
+  expect(byAgree[2]).toBe("Mostly disagree");
+
+  const byDisagree = await fetchSort("disagree");
+  expect(byDisagree[0]).toBe("Mostly disagree");
+  expect(byDisagree[1]).toBe("Evenly split");
+  expect(byDisagree[2]).toBe("Mostly agree");
+
+  const byDivisive = await fetchSort("divisive");
+  expect(byDivisive[0]).toBe("Evenly split");
+  expect(byDivisive.slice(1, 3).sort()).toEqual([
+    "Mostly agree",
+    "Mostly disagree",
+  ]);
+  expect(byDivisive.indexOf("Unvoted poll")).toBeGreaterThanOrEqual(3);
 });
 it("imports older partial plays once and preserves the first permanent vote", async () => {
   const t = setup(),

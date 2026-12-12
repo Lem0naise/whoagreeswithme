@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { it, expect, vi } from "vitest";
+import { it, expect, vi, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { getFunctionName } from "convex/server";
 import { prompts, DAY } from "../convex/game";
@@ -8,8 +8,25 @@ const choices: boolean[] = [];
 const questions = prompts(Math.floor(Date.now() / DAY));
 const guesses: number[] = [];
 const enter = async () => {};
+const removeSpy = vi.fn(async () => {});
+let adminAuthed = false;
+afterEach(() => {
+  history.replaceState({}, "", "/");
+  localStorage.removeItem("review.session");
+  adminAuthed = false;
+  removeSpy.mockClear();
+});
 vi.mock("convex/react", () => ({
-  useAction: () => async () => "session",
+  useAction: (ref: any) => {
+    const name = getFunctionName(ref);
+    if (name.endsWith(":adminLogin"))
+      return async ({ password }: { password: string }) => {
+        if (password !== "secret") throw new Error("Wrong password.");
+        adminAuthed = true;
+        return "admin-token";
+      };
+    return async () => "session";
+  },
   useMutation: (ref: any) => {
     const name = getFunctionName(ref);
     if (name.endsWith(":answer"))
@@ -18,10 +35,30 @@ vi.mock("convex/react", () => ({
         guesses.push(prediction);
       };
     if (name.endsWith(":share")) return async () => "invitation";
+    if (name.endsWith(":removePoll")) return removeSpy;
     return enter;
   },
-  useQuery: (ref: any) =>
-    /:(comeback|promoted)$/.test(getFunctionName(ref))
+  usePaginatedQuery: () => ({
+    results: [
+      {
+        _id: "poll1",
+        question: "Bad poll question",
+        source: "community",
+        status: "active",
+        closesAt: Date.now() + DAY,
+        createdAt: Date.now(),
+        yesCount: 2,
+        noCount: 1,
+      },
+    ],
+    status: "Exhausted",
+    loadMore: () => {},
+  }),
+  useQuery: (ref: any, args: any) => {
+    const name = getFunctionName(ref);
+    if (name.endsWith(":reviewSession"))
+      return args === "skip" ? undefined : adminAuthed;
+    return /:(comeback|promoted)$/.test(name)
       ? null
       : {
           answers: choices.map((x, i) => ({
@@ -44,30 +81,33 @@ vi.mock("convex/react", () => ({
           })),
           responses: [],
           duels: [],
-        },
+        };
+  },
 }));
-it("plays the five, resets optional predictions and copies a challenge without leaking the session", async () => {
+it("plays today’s three with consistent Pip & Moss mascots and copies a challenge without leaking the session", async () => {
   const writeText = vi.fn(async () => {});
   Object.defineProperty(navigator, "clipboard", { value: { writeText } });
   const app = render(<App />);
   await screen.findByText(questions[0].text);
   fireEvent.click(screen.getByText("Pick 50%"));
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 3; i++) {
     await screen.findByText(questions[i].text);
-    fireEvent.click(
-      screen.getByRole("button", {
-        name:
-          i % 2
-            ? (questions[i].options?.right ?? "Disagree")
-            : (questions[i].options?.left ?? "Agree"),
-      }),
+    const leftBtn = screen.getByRole("button", {
+      name: questions[i].options?.left ?? "Agree",
+    });
+    const rightBtn = screen.getByRole("button", {
+      name: questions[i].options?.right ?? "Disagree",
+    });
+    expect(leftBtn.querySelector("img")?.getAttribute("src")).toBe(
+      "/assets/pip.svg",
     );
-    if (i < 4)
-      fireEvent.click(
-        await screen.findByText(i === 2 ? "Two more to compare →" : "Next →"),
-      );
+    expect(rightBtn.querySelector("img")?.getAttribute("src")).toBe(
+      "/assets/moss.svg",
+    );
+    fireEvent.click(i % 2 ? rightBtn : leftBtn);
+    if (i < 2) fireEvent.click(await screen.findByText("Next →"));
   }
-  fireEvent.click(await screen.findByText(/Create friend challenge/));
+  fireEvent.click(await screen.findByText(/Challenge a friend/));
   fireEvent.click(await screen.findByText(/Share link/));
   await waitFor(() =>
     expect(writeText).toHaveBeenCalledWith(
@@ -77,7 +117,7 @@ it("plays the five, resets optional predictions and copies a challenge without l
   expect(writeText).not.toHaveBeenCalledWith(
     expect.stringContaining("session"),
   );
-  expect(guesses).toEqual([50, -1, -1, -1, -1]);
+  expect(guesses).toEqual([50, -1, -1]);
   app.unmount();
 });
 
@@ -92,4 +132,23 @@ it("remembers the notebook theme after reopening", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Use dark theme" }));
   expect(localStorage.getItem("journal.theme")).toBe("dark");
   next.unmount();
+});
+
+it("unlocks the review page with password and removes a poll", async () => {
+  history.replaceState({}, "", "/review");
+  const app = render(<App />);
+  fireEvent.change(screen.getByLabelText("Password"), {
+    target: { value: "secret" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: /Unlock/ }));
+  await screen.findByText("Bad poll question");
+  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm remove" }));
+  await waitFor(() =>
+    expect(removeSpy).toHaveBeenCalledWith({
+      adminToken: "admin-token",
+      id: "poll1",
+    }),
+  );
+  app.unmount();
 });

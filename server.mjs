@@ -77,18 +77,18 @@ createServer(async (req, res) => {
       });
       return res.end(asset);
     }
-    if (!["/", "/card.png"].includes(url.pathname)) {
+    if (!["/", "/review", "/card.png"].includes(url.pathname)) {
       res.writeHead(404);
       return res.end();
     }
     const card = new URL("/card.png", origin);
     const poll = url.searchParams.get("poll");
-    let title = "Five opinions. Where do you stand?";
+    let title = "Three questions. Where do you stand?";
     if (poll && /^[a-z0-9]{10,64}$/.test(poll)) {
       title = (await client.query(api.referendums.preview, { poll })) || title;
       card.searchParams.set("poll", poll);
     } else if (url.searchParams.has("invite")) {
-      title = "How many of my five answers will you match?";
+      title = "How many of my answers will you match?";
       card.searchParams.set("invite", "1");
     }
     if (url.pathname === "/card.png") {

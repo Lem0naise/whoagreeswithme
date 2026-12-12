@@ -1,4 +1,4 @@
-import { Sketch, Player, Pair } from "./Sketch";
+import { Sketch, Mascot, Pair } from "./Sketch";
 import { useEffect, useState } from "react";
 import {
   usePaginatedQuery,
@@ -27,22 +27,37 @@ const pct = (n: number, d: number) =>
   d ? Math.round((n * 100) / d) + "%" : "—";
 const clock = (ms: number) =>
   new Date(Math.max(0, ms)).toISOString().slice(11, 19);
-const params = new URLSearchParams(location.search);
-const invite = params.get("invite") || undefined;
-const poll = params.get("poll") || "";
-const page = poll ? "Community" : params.get("page") || "Daily";
+function readRoute() {
+  const q = new URLSearchParams(location.search);
+  const poll = q.get("poll") || "";
+  const invite = q.get("invite") || undefined;
+  const page = poll
+    ? "Community"
+    : location.pathname === "/review"
+      ? "Review"
+      : q.get("page") || "Daily";
+  return { q, poll, invite, page };
+}
 const today = () => Math.floor(Date.now() / DAY);
 const message = (e: unknown) =>
   e instanceof ConvexError
     ? String(e.data)
     : "Connection failed. Please try again.";
 let creating: Promise<string> | undefined;
-function Share({ url, text }: { url: string; text: string }) {
+function Share({
+  url,
+  text,
+  primary = true,
+}: {
+  url: string;
+  text: string;
+  primary?: boolean;
+}) {
   const [status, set] = useState("");
   return (
     <>
       <button
-        className="primary"
+        className={primary ? "primary" : undefined}
         onClick={async () => {
           try {
             if (navigator.share) await navigator.share({ text, url });
@@ -94,28 +109,33 @@ async function download(
   c.fillStyle = "#fff1df";
   c.font = '88px "Patrick Hand"';
   c.fillText(
-    common === undefined ? "how alike are we?" : common * 20 + "% compatible",
+    common === undefined
+      ? "how alike are we?"
+      : Math.round((common * 100) / choices.length) + "% compatible",
     540,
     340,
   );
   art.forEach((img, i) => c.drawImage(img, 245 + i * 340, 375, 250, 204));
   c.fillStyle = "#edabb2";
   c.fillText("♡", 540, 508);
+  const step = choices.length <= 3 ? 250 : 170;
+  const startX = 540 - ((choices.length - 1) * step) / 2;
   choices.forEach((v, i) => {
+    const x = startX + i * step;
     c.fillStyle = v ? "#b7dba8" : "#edabb2";
     c.beginPath();
-    c.arc(200 + i * 170, 705, 65, 0, Math.PI * 2);
+    c.arc(x, 705, 65, 0, Math.PI * 2);
     c.fill();
     c.fillStyle = "#33273c";
     c.font = '44px "Patrick Hand"';
-    c.fillText(pick(questions[i], v), 200 + i * 170, 720, 115);
+    c.fillText(pick(questions[i], v), x, 720, 115);
   });
   c.fillStyle = "#ffefdd";
   c.font = '42px "Patrick Hand"';
-  c.fillText("my five · " + date(day), 540, 870);
+  c.fillText("today · " + date(day), 540, 870);
   c.fillText(location.host, 540, 958);
   const a = document.createElement("a");
-  a.download = "daily-five-" + day + ".png";
+  a.download = "whoagreeswithme-" + day + ".png";
   a.href = canvas.toDataURL();
   a.click();
 }
@@ -132,129 +152,133 @@ function Summary({
   const share = useMutation(db.share);
   const [link, setLink] = useState(""),
     [error, setError] = useState("");
+  const total = data.questions.length;
   const common = data.friend?.filter((v, i) => v === data.choices[i]).length;
   const duel = data.duels;
   const scores = data.results.flatMap((r) =>
     r.score === null ? [] : [r.score],
   );
   const rare = data.results.reduce((a, b) => (a.count < b.count ? a : b));
+  const avgScore = scores.length
+    ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length)
+    : null;
   return (
-    <main>
+    <main className="summary">
       <Pair />
-      <p className="label">today’s five · {date(day)}</p>
+      <p className="label">today · {date(day)}</p>
       <h1>
         {common !== undefined
-          ? "You agree on " + common + " of 5."
+          ? "You agree on " + common + " of " + total + "."
           : data.n < 2
-            ? "that’s all five!"
+            ? "all done!"
             : data.results.filter((r) => r.count * 2 > r.n).length +
-              "/5 with the majority"}
+              "/" +
+              total +
+              " with the majority"}
       </h1>
-      {data.myCode && <small>Friend code · {data.myCode}</small>}
-      <p>
-        {data.n} finished · {day === today() ? "live" : "final"}
+      <p className="muted-line">
+        {data.n} {data.n === 1 ? "player" : "players"}
+        {avgScore !== null && ` · guess score ${avgScore}/100`}
+        {data.myCode && ` · ${data.myCode}`}
       </p>
       {duel.length > 0 && (
-        <p>
+        <p className="muted-line">
           Prediction duel · You{" "}
           {Math.round(duel.reduce((n, x) => n + x.mine, 0) / duel.length)} vs
           friend{" "}
-          {Math.round(duel.reduce((n, x) => n + x.theirs, 0) / duel.length)} out
-          of 100 on {duel.length} shared guesses
-        </p>
-      )}
-      {scores.length > 0 && (
-        <p>
-          Prediction score ·{" "}
-          {Math.round(scores.reduce((a, b) => a + b, 0) / scores.length)}/100
-          across {scores.length} guesses
+          {Math.round(duel.reduce((n, x) => n + x.theirs, 0) / duel.length)}
         </p>
       )}
       {data.n >= 5 && (
-        <p>
-          Rarest pick · {pct(rare.count, rare.n)} picked “
-          {pick(rare, rare.agree)}” · {rare.text}
+        <p className="muted-line">
+          Rarest · {pct(rare.count, rare.n)} picked “{pick(rare, rare.agree)}”
         </p>
       )}
-      <section className="panel accent">
-        <p>
-          Friends see your picks and scores after playing. Link lasts 30 days.
-        </p>
-        {link ? (
-          <Share
-            text="I played the daily five. How many will we agree on?"
-            url={link}
-          />
-        ) : (
+      <section className="panel">
+        <div className="review-actions">
+          {link ? (
+            <Share
+              text="I played today’s questions. How many will we agree on?"
+              url={link}
+            />
+          ) : (
+            <button
+              className="primary"
+              onClick={async () => {
+                try {
+                  setLink(
+                    location.origin +
+                      "/?day=" +
+                      day +
+                      "&invite=" +
+                      (await share({ token, day })),
+                  );
+                } catch (e) {
+                  setError(message(e));
+                }
+              }}
+            >
+              Challenge a friend ↗
+            </button>
+          )}
           <button
-            className="primary"
-            onClick={async () => {
-              try {
-                setLink(
-                  location.origin +
-                    "/?day=" +
-                    day +
-                    "&invite=" +
-                    (await share({ token, day })),
-                );
-              } catch (e) {
-                setError(message(e));
-              }
-            }}
+            onClick={() =>
+              download(day, data.choices, data.questions, common).catch(() =>
+                setError("Couldn’t save your card. Please try again."),
+              )
+            }
           >
-            Create friend challenge ↗
+            Save card ↓
           </button>
-        )}{" "}
-        <button
-          onClick={() =>
-            download(day, data.choices, data.questions, common).catch(() =>
-              setError("Couldn’t save your card. Please try again."),
-            )
-          }
-        >
-          Save my card ↓
-        </button>
+        </div>
         {error && <p role="alert">{error}</p>}
         {data.shared && (
-          <p>
-            Friend matches ·{" "}
+          <p className="muted-line">
             {data.responses.length
               ? data.responses
-                  .map((n) => n.name + " · " + n.score * 20 + "%")
+                  .map((n) => n.name + " · " + pct(n.score, n.total))
                   .join(" · ")
-              : "Waiting for friends"}
+              : "Waiting for friends…"}
           </p>
         )}
       </section>
       {data.results.map((r, i) => (
         <article key={i}>
           <h3>{r.text}</h3>
-          <p>
-            You · {pick(r, r.agree)}{" "}
-            {data.friend && " / Friend · " + pick(r, data.friend[i])}
+          <p className="muted-line">
+            You: {pick(r, r.agree)}
+            {data.friend && " · Friend: " + pick(r, data.friend[i])}
+            {r.guess >= 0 &&
+              ` · Guess ${r.guess}% (${r.score === null ? "pending" : r.score + "/100"})`}
           </p>
           <Bar
             yes={r.agree ? r.count : r.n - r.count}
             n={r.n}
             options={r.options}
           />
-          {r.guess >= 0 && (
-            <p>
-              Guess · {r.guess}% {pick(r, true)} ·{" "}
-              {r.score === null ? "Waiting for more players" : r.score + "/100"}
-            </p>
-          )}
         </article>
       ))}
       <Comeback token={token} />
-      <a href={day === today() ? "?page=Profile" : "/"}>
-        {day === today() ? "See my opinion profile" : "Play today’s five"} →
-      </a>
+      <p>
+        <a href={day === today() ? "/?page=Profile" : "/"}>
+          {day === today() ? "My journal" : "Play today"} →
+        </a>
+      </p>
     </main>
   );
 }
-function Daily({ token, now }: { token: string; now: number }) {
-  const day = invite ? Number(params.get("day")) : Math.floor(now / DAY);
+function Daily({
+  token,
+  now,
+  invite,
+  dayParam,
+}: {
+  token: string;
+  now: number;
+  invite?: string;
+  dayParam: string | null;
+}) {
+  const day = invite ? Number(dayParam) : Math.floor(now / DAY);
   const enter = useMutation(db.enter),
     answer = useMutation(db.answer);
   const [error, setError] = useState(""),
@@ -294,13 +318,13 @@ function Daily({ token, now }: { token: string; now: number }) {
         <a href="/">Play solo</a>
       </main>
     );
-  if (!data) return <main>Dealing today’s five…</main>;
+  if (!data) return <main>Getting today’s questions…</main>;
   const i = data.choices.length;
-  if (i === 5) return <Summary {...{ token, day, data }} />;
+  const total = data.questions.length;
+  if (i === total) return <Summary {...{ token, day, data }} />;
   const question = data.questions[i];
   const left = pick(question, true),
     right = pick(question, false);
-  const mascot = (day + i * 2 + Math.floor(i / 3)) % 6;
   const last = data.answers[i - 1];
   const revealing = !!last && reveal === i - 1;
   const progress = revealing ? i - 1 : i;
@@ -321,10 +345,9 @@ function Daily({ token, now }: { token: string; now: number }) {
   return (
     <main className="daily">
       <div className="dateline">
-        {invite ? "friend challenge" : "today’s five"} <span>·</span>{" "}
-        {date(day)}
+        {invite ? "friend challenge" : "today"} <span>·</span> {date(day)}
       </div>
-      <div className="track" aria-label={`question ${progress + 1} of 5`}>
+      <div className="track" aria-label={`question ${progress + 1} of ${total}`}>
         {data.questions.map((_, j) => (
           <div
             key={j}
@@ -345,50 +368,22 @@ function Daily({ token, now }: { token: string; now: number }) {
       {revealing ? (
         <section className="card reveal" aria-live="polite">
           <div className="tape" aria-hidden="true" />
-          {i === 3 && !invite ? (
-            <>
-              <h2>your three picks</h2>
-              {data.answers.map((a, j) => {
-                const n = a.yesCount + a.noCount;
-                const matches = data.choices[j] ? a.yesCount : a.noCount;
-                return (
-                  <article key={a.id}>
-                    <a href={"?poll=" + a.id}>{a.question}</a>
-                    <div className="row">
-                      <strong>{pick(a, data.choices[j])}</strong>
-                      <small>
-                        {n > 1
-                          ? pct(matches, n) + " picked this"
-                          : "First vote"}
-                      </small>
-                    </div>
-                  </article>
-                );
-              })}
-              <div className="checkpoint">
-                <a href="?page=Explore">Explore polls</a>
-                <button className="primary" onClick={() => show(-1)}>
-                  Two more to compare →
-                </button>
-              </div>
-            </>
-          ) : (
-            <>
-              <small>All votes · {last.yesCount + last.noCount}</small>
-              <h1>{last.question}</h1>
-              <Bar
-                yes={last.yesCount}
-                n={last.yesCount + last.noCount}
-                options={last.options}
-              />
-              <div className="checkpoint">
-                <a href={"?poll=" + last.id}>View poll</a>
-                <button className="primary" onClick={() => show(-1)}>
-                  Next →
-                </button>
-              </div>
-            </>
-          )}
+          <small>
+            {last.yesCount + last.noCount}{" "}
+            {last.yesCount + last.noCount === 1 ? "vote" : "votes"}
+          </small>
+          <h1>{last.question}</h1>
+          <Bar
+            yes={last.yesCount}
+            n={last.yesCount + last.noCount}
+            options={last.options}
+          />
+          <div className="checkpoint">
+            <a href={"/?poll=" + last.id}>View poll</a>
+            <button className="primary" onClick={() => show(-1)}>
+              Next →
+            </button>
+          </div>
         </section>
       ) : (
         <section className="card" key={i}>
@@ -400,7 +395,7 @@ function Daily({ token, now }: { token: string; now: number }) {
           <h1 aria-live="polite">{question.text}</h1>
           <div className="actions">
             <button disabled={busy} className="lime" onClick={() => vote(true)}>
-              <Player index={mascot} />
+              <Mascot />
               {left}
             </button>
             <button
@@ -408,7 +403,7 @@ function Daily({ token, now }: { token: string; now: number }) {
               className="purple"
               onClick={() => vote(false)}
             >
-              <Player index={(mascot + 1) % 6} />
+              <Mascot cat />
               {right}
             </button>
           </div>
@@ -416,8 +411,7 @@ function Daily({ token, now }: { token: string; now: number }) {
             <summary>
               {guess === null ? "Predict the split" : guess + "% " + left}
             </summary>
-            <p>How many will pick “{left}”?</p>
-            <div className="row">
+            <div className="row guess-row">
               <input
                 aria-label={"Percent picking " + left}
                 type="range"
@@ -437,7 +431,6 @@ function Daily({ token, now }: { token: string; now: number }) {
           ? "refreshes in " + clock((day + 1) * DAY - now)
           : "Catch-up game · unranked"}
       </p>
-      {!invite && <Comeback token={token} />}
     </main>
   );
 }
@@ -487,15 +480,23 @@ function Profile({ token }: { token: string }) {
   const profile = useQuery(db.profile, { token });
   const days = profile?.days;
   if (!days) return <main>Loading profile…</main>;
-  const friends = new Map<string, number[]>();
-  profile?.matches.forEach((m) =>
-    friends.set(m.name, [...(friends.get(m.name) || []), m.score]),
-  );
-  const ranking = Array.from(friends, ([name, values]) => ({
+  const friends = new Map<
+    string,
+    { matched: number; total: number; games: number }
+  >();
+  profile?.matches.forEach((m) => {
+    const prev = friends.get(m.name) ?? { matched: 0, total: 0, games: 0 };
+    friends.set(m.name, {
+      matched: prev.matched + m.score,
+      total: prev.total + m.total,
+      games: prev.games + 1,
+    });
+  });
+  const ranking = Array.from(friends, ([name, stats]) => ({
     name,
-    games: values.length,
-    score: values.reduce((a, b) => a + b, 0) / (5 * values.length),
-  })).sort((a, b) => b.score - a.score);
+    ...stats,
+    ratio: stats.total ? stats.matched / stats.total : 0,
+  })).sort((a, b) => b.ratio - a.ratio);
   const all = days.flatMap((d) => d.results),
     decided = all.filter((r) => r.n >= 2 && r.count * 2 !== r.n);
   const rare = all
@@ -523,14 +524,13 @@ function Profile({ token }: { token: string }) {
               ? "surprisingly normal"
               : "impossible to predict"}
       </h1>
-      <p>Last 90 rounds · ties and solo votes excluded.</p>
       {rare && (
-        <p>
-          Rarest opinion · {pct(rare.count, rare.n)} picked “
-          {pick(rare, rare.agree)}” · {rare.text}
+        <p className="muted-line">
+          Rarest · {pct(rare.count, rare.n)} picked “{pick(rare, rare.agree)}” ·{" "}
+          {rare.text}
         </p>
       )}
-      <section className="panel accent">
+      <section className="panel">
         <div className="row">
           <strong>{all.length} opinions</strong>
           <strong>{streak} day streak</strong>
@@ -543,17 +543,19 @@ function Profile({ token }: { token: string }) {
             </span>
           ))}
         </div>
-        <h2>{pct(majority, decided.length)} with the majority</h2>
-        <p>
-          Prediction score ·{" "}
-          {scores.length
-            ? Math.round(scores.reduce((a, b) => a + b) / scores.length) +
-              "/100"
-            : "No scored guesses yet"}
-        </p>
+        {decided.length > 0 && (
+          <h2>{pct(majority, decided.length)} with the majority</h2>
+        )}
+        {scores.length > 0 && (
+          <p className="muted-line">
+            Prediction score ·{" "}
+            {Math.round(scores.reduce((a, b) => a + b, 0) / scores.length)}/100
+          </p>
+        )}
       </section>
       {topics.map((t) => {
         const items = decided.filter((r) => r.topic === t);
+        if (!items.length) return null;
         return (
           <article className="row" key={t}>
             {t}
@@ -563,61 +565,35 @@ function Profile({ token }: { token: string }) {
           </article>
         );
       })}
-      <h2>Friend compatibility</h2>
-      <p>Last 300 matches · nicknames stay here.</p>
+      <h2>friends</h2>
       {ranking.length ? (
         ranking.map((f) => (
           <article key={f.name} className="row">
             <FriendName name={f.name} />
             <strong style={{ whiteSpace: "nowrap" }}>
-              {f.games} × 5 · {pct(f.score, 1)} match
+              {f.games} {f.games === 1 ? "game" : "games"} ·{" "}
+              {pct(f.matched, f.total)}
             </strong>
           </article>
         ))
       ) : (
-        <p>Share a round to compare.</p>
+        <p className="muted-line">Share today’s link to compare.</p>
       )}
-      <h2>dear diary…</h2>
+      {days.length > 0 && <h2>past days</h2>}
       {days.map((d) => (
         <article key={d.day}>
           <strong>{date(d.day)}</strong>
           {d.results.map((r) => (
-            <p key={r.text}>
-              {r.text} · {pick(r, r.agree)} · {pct(r.count, r.n)} matched
+            <p className="muted-line" key={r.text}>
+              {r.text} · {pick(r, r.agree)} ({pct(r.count, r.n)})
             </p>
           ))}
         </article>
       ))}
-      <a href="/">Today's five →</a>
+      <p>
+        <a href="/">Play today →</a>
+      </p>
     </main>
-  );
-}
-function Trends() {
-  const rows = useQuery(db.trends, {});
-  const [key, set] = useState("");
-  const selected = rows?.find((r) => r.text === key) ?? rows?.[0];
-  if (!selected) return null;
-  return (
-    <section className="panel">
-      <h2>Opinion over time</h2>
-      <select
-        style={{ maxWidth: "100%" }}
-        aria-label="Statement trend"
-        value={selected.text}
-        onChange={(e) => set(e.target.value)}
-      >
-        {rows?.map((r) => (
-          <option key={r.text}>{r.text}</option>
-        ))}
-      </select>
-
-      {selected.points.map((p) => (
-        <div key={p.day}>
-          <strong>{date(p.day)}</strong>
-          <Bar yes={p.yes} n={p.n} options={selected.options} />
-        </div>
-      ))}
-    </section>
   );
 }
 type Poll = FunctionReturnType<typeof db.archive>["page"][number];
@@ -642,24 +618,24 @@ function PollRow({ a, token }: { a: Poll; token: string }) {
     <article className="poll">
       <small>
         {a.topic ?? "Community"} · {n} {n === 1 ? "vote" : "votes"}
-        {n > 0 &&
-          " · " +
-            (a.yesCount === a.noCount
-              ? "Tie"
-              : pick(a, a.yesCount > a.noCount) + " leads")}
       </small>
       <h3>
-        <a href={"?poll=" + a._id}>{a.question}</a>
+        <a href={"/?poll=" + a._id}>{a.question}</a>
       </h3>
       <Bar yes={a.yesCount} n={n} options={labels} />
       {a.mine ? (
-        <p className="mine">You picked {pick(a, a.mine === "yes")}</p>
+        <p className={a.mine === "yes" ? "mine yes" : "mine no"}>
+          <Mascot cat={a.mine === "no"} />
+          You picked {pick(a, a.mine === "yes")}
+        </p>
       ) : (
         <div className="actions">
           <button className="lime" disabled={busy} onClick={() => cast("yes")}>
+            <Mascot />
             {labels.left}
           </button>
           <button className="purple" disabled={busy} onClick={() => cast("no")}>
+            <Mascot cat />
             {labels.right}
           </button>
         </div>
@@ -689,145 +665,66 @@ function Comeback({ token }: { token: string }) {
     </section>
   );
 }
+type ExploreSort = "popular" | "latest" | "agree" | "disagree" | "divisive";
+const exploreSorts: { id: ExploreSort; label: string }[] = [
+  { id: "popular", label: "Most votes" },
+  { id: "latest", label: "Latest" },
+  { id: "agree", label: "Highest agree" },
+  { id: "disagree", label: "Highest disagree" },
+  { id: "divisive", label: "Most divisive" },
+];
 function Explore({ token }: { token: string }) {
   const [term, set] = useState(""),
-    [popular, sort] = useState(true),
-    [daily, toggle] = useState(false);
+    [sort, setSort] = useState<ExploreSort>("popular");
   const { results, status, loadMore } = usePaginatedQuery(
     db.archive,
-    { token, term, popular },
+    { token, term, sort },
     { initialNumItems: 12 },
   );
   return (
     <main>
       <h1>explore</h1>
-      <div className="tabs">
-        <button aria-pressed={!daily} onClick={() => toggle(false)}>
-          All polls
-        </button>
-        <button aria-pressed={daily} onClick={() => toggle(true)}>
-          Daily results
-        </button>
-      </div>
-      {daily ? (
-        <DailyArchive />
-      ) : (
-        <>
-          <input
-            type="search"
-            aria-label="Search all polls"
-            placeholder="Search all polls…"
-            maxLength={80}
-            value={term}
-            onChange={(e) => set(e.target.value)}
-          />
-          {!term.trim() && (
-            <div className="tabs">
-              <button aria-pressed={popular} onClick={() => sort(true)}>
-                Most votes
-              </button>
-              <button aria-pressed={!popular} onClick={() => sort(false)}>
-                Latest
-              </button>
-            </div>
-          )}
-          {results.map((a) => (
-            <PollRow key={a._id} a={a} token={token} />
+      <input
+        type="search"
+        aria-label="Search all polls"
+        placeholder="Search all polls…"
+        maxLength={80}
+        value={term}
+        onChange={(e) => set(e.target.value)}
+      />
+      {!term.trim() && (
+        <div className="tabs">
+          {exploreSorts.map((s) => (
+            <button
+              key={s.id}
+              aria-pressed={sort === s.id}
+              onClick={() => setSort(s.id)}
+            >
+              {s.label}
+            </button>
           ))}
-          {status === "Exhausted" && !results.length && <p>No polls found.</p>}
-          {status === "CanLoadMore" ? (
-            <button onClick={() => loadMore(12)}>More polls ↓</button>
-          ) : (
-            status.startsWith("Loading") && <p>Loading…</p>
-          )}
-        </>
+        </div>
+      )}
+      {results.map((a) => (
+        <PollRow key={a._id} a={a} token={token} />
+      ))}
+      {status === "Exhausted" && !results.length && <p>No polls found.</p>}
+      {status === "CanLoadMore" ? (
+        <button onClick={() => loadMore(12)}>More polls ↓</button>
+      ) : (
+        status.startsWith("Loading") && <p>Loading…</p>
       )}
     </main>
   );
 }
-
-function DailyArchive() {
-  const [before, set] = useState(today());
-  const rows = useQuery(db.explore, { before });
-  const [sort, choose] = useState(false);
-  const [topic, select] = useState("All");
-  return (
-    <section>
-      <small>Finished rounds only · scores freeze at midnight UTC</small>
-      <Trends />
-      <select
-        aria-label="Filter results by category"
-        value={topic}
-        onChange={(e) => select(e.target.value)}
-      >
-        {["All", ...topics].map((t) => (
-          <option key={t}>{t}</option>
-        ))}
-      </select>{" "}
-      <button onClick={() => choose(!sort)}>
-        {sort ? "Show in order" : "Most divisive first"}
-      </button>
-      {rows?.length === 0 && (
-        <p>No older games yet. Results appear after midnight UTC.</p>
-      )}
-      {rows?.map((r) => (
-        <section key={r.day}>
-          <h2>
-            {date(r.day)} · {r.n} players
-          </h2>
-          {r.insight && (
-            <aside className="panel accent">
-              Players who agreed with “{r.questions[0].text}” were{" "}
-              {Math.abs(r.insight.difference)} percentage points{" "}
-              {r.insight.difference > 0 ? "more" : "less"} likely to agree with
-              “{r.questions[4].text}” than those who disagreed.{" "}
-              <p>
-                {r.insight.x}/{r.insight.a} vs {r.insight.y}/{r.insight.b} ·
-                approximate 99% margin ±{r.insight.margin} points. Association
-                only.
-              </p>
-            </aside>
-          )}
-          {r.questions
-            .map((q, i) => ({ ...q, yes: r.yes[i], guess: r.guesses[i] }))
-            .filter((q) => topic === "All" || topic === q.topic)
-            .sort((a, b) =>
-              sort ? Math.abs(a.yes - r.n / 2) - Math.abs(b.yes - r.n / 2) : 0,
-            )
-            .map((q) => (
-              <article key={q.text}>
-                <h3>{q.text}</h3>
-                <Bar yes={q.yes} n={r.n} options={q.options} />
-                {q.guess !== null && (
-                  <p>
-                    Average guess · {q.guess}% {pick(q, true)} (
-                    {Math.abs(q.guess - Math.round((100 * q.yes) / r.n))} points
-                    off)
-                  </p>
-                )}
-              </article>
-            ))}
-        </section>
-      ))}
-      {rows?.length === 7 && (
-        <button onClick={() => set(rows[6].day)}>Older games →</button>
-      )}{" "}
-      {before !== today() && (
-        <button onClick={() => set(today())}>Latest</button>
-      )}
-    </section>
-  );
-}
-function Community({ token }: { token: string }) {
-  const before = Number.MAX_SAFE_INTEGER;
+function Community({ token, poll }: { token: string; poll: string }) {
   const [custom, toggle] = useState(false),
     [left, setLeft] = useState(""),
     [right, setRight] = useState(""),
     [text, set] = useState(""),
     [status, notify] = useState("");
-  const data = useQuery(db.community, { token, poll, before });
-  const submit = useMutation(db.submitQuestion),
-    approve = useMutation(db.approveQuestion);
+  const data = useQuery(db.community, { token, poll });
+  const submit = useMutation(db.submitQuestion);
   async function run(fn: () => Promise<unknown>, msg = "") {
     try {
       await fn();
@@ -850,117 +747,280 @@ function Community({ token }: { token: string }) {
           {status}
         </p>
       )}
+      {!poll && (
+        <form
+          className="panel"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void run(
+              () =>
+                submit({
+                  token,
+                  text,
+                  options: custom ? { left, right } : undefined,
+                }),
+              "Your poll is live!",
+            );
+          }}
+        >
+          <h2>ask a question</h2>
+          <input
+            aria-label="Your question"
+            required
+            minLength={8}
+            maxLength={160}
+            value={text}
+            placeholder={
+              custom
+                ? "How do you like your pizza?"
+                : "Cold pizza beats hot pizza."
+            }
+            onChange={(e) => set(e.target.value)}
+          />
+          <label className="custom">
+            <input
+              type="checkbox"
+              checked={custom}
+              onChange={(e) => toggle(e.target.checked)}
+            />{" "}
+            Custom answers
+          </label>
+          {custom && (
+            <div className="row">
+              <input
+                required
+                aria-label="First answer"
+                placeholder="Cold"
+                maxLength={18}
+                value={left}
+                onChange={(e) => setLeft(e.target.value)}
+              />
+              <input
+                required
+                aria-label="Second answer"
+                placeholder="Hot"
+                maxLength={18}
+                value={right}
+                onChange={(e) => setRight(e.target.value)}
+              />
+            </div>
+          )}
+          <button className="primary">Go live →</button>
+        </form>
+      )}
       {data?.live.length === 0 && (
         <p>
-          {poll ? "Poll unavailable." : "No live polls yet. Suggest one below."}
+          {poll ? "Poll unavailable." : "No live polls right now. Ask one above."}
         </p>
       )}
       {data?.live.map((a) => (
-        <section key={a._id}>
+        <section className="community-poll" key={a._id}>
           <PollRow a={a} token={token} />
-          <Share text={a.question} url={location.origin + "/?poll=" + a._id} />
+          <Share
+            primary={false}
+            text={a.question}
+            url={location.origin + "/?poll=" + a._id}
+          />
         </section>
       ))}
-      {poll ? (
+      {poll && (
         <p>
-          <a href="?page=Explore">All polls →</a>
+          <a href="/?page=Explore">All polls →</a>
         </p>
-      ) : (
-        <>
-          {!!data?.pending.length && (
-            <>
-              <h2>Up next</h2>
-              <small>10 votes in 7 days to feature</small>
-            </>
-          )}
-          {data?.pending.map((a) => (
-            <article key={a._id}>
-              <h3>{a.text}</h3>
-              {a.yesCount + a.noCount}/10 ·{" "}
-              {a.mine ? (
-                "Voted"
-              ) : (
-                <div className="actions">
-                  {(["yes", "no"] as const).map((choice) => (
-                    <button
-                      key={choice}
-                      className={choice === "yes" ? "lime" : "purple"}
-                      onClick={() =>
-                        run(() => approve({ token, id: a._id, choice }))
-                      }
-                    >
-                      {pick(a, choice === "yes")}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </article>
-          ))}
-          <form
-            className="panel"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void run(
-                () =>
-                  submit({
-                    token,
-                    text,
-                    options: custom ? { left, right } : undefined,
-                  }),
-                "Sent for review.",
-              );
-            }}
-          >
-            <h2>ask a question</h2>
-            <input
-              aria-label="Your question"
-              required
-              minLength={8}
-              maxLength={160}
-              value={text}
-              placeholder={
-                custom
-                  ? "How do you like your pizza?"
-                  : "Cold pizza beats hot pizza."
-              }
-              onChange={(e) => set(e.target.value)}
-            />
-            <label className="custom">
-              <input
-                type="checkbox"
-                checked={custom}
-                onChange={(e) => toggle(e.target.checked)}
-              />{" "}
-              Custom answers
-            </label>
-            {custom && (
-              <div className="row">
-                <input
-                  required
-                  aria-label="First answer"
-                  placeholder="Cold"
-                  maxLength={18}
-                  value={left}
-                  onChange={(e) => setLeft(e.target.value)}
-                />
-                <input
-                  required
-                  aria-label="Second answer"
-                  placeholder="Hot"
-                  maxLength={18}
-                  value={right}
-                  onChange={(e) => setRight(e.target.value)}
-                />
-              </div>
-            )}
-            <button className="primary">Submit for review</button>
-          </form>
-        </>
       )}
     </main>
   );
 }
+function ReviewDashboard({
+  adminToken,
+  onLogout,
+}: {
+  adminToken: string;
+  onLogout: () => void;
+}) {
+  const [term, setTerm] = useState("");
+  const [filter, setFilter] = useState<"community" | "live" | "all">(
+    "community",
+  );
+  const [confirmId, setConfirmId] = useState("");
+  const [error, setError] = useState("");
+  const removePoll = useMutation(db.removePoll);
+  const { results, status, loadMore } = usePaginatedQuery(
+    db.reviewList,
+    { adminToken, term, filter },
+    { initialNumItems: 20 },
+  );
+  return (
+    <main>
+      <div className="row">
+        <h1>review</h1>
+        <button onClick={onLogout}>Log out</button>
+      </div>
+      <input
+        type="search"
+        aria-label="Search polls"
+        placeholder="Search polls…"
+        maxLength={80}
+        value={term}
+        onChange={(e) => setTerm(e.target.value)}
+      />
+      <div className="tabs">
+        {(
+          [
+            ["community", "Community"],
+            ["live", "Live"],
+            ["all", "All"],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            aria-pressed={filter === id}
+            onClick={() => setFilter(id)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {error && <p role="alert">{error}</p>}
+      {results.map((a) => {
+        const n = a.yesCount + a.noCount;
+        const labels = a.options ?? standard;
+        return (
+          <article className="poll" key={a._id}>
+            <small>
+              {a.source === "daily" ? a.topic ?? "Daily" : "Community"} ·{" "}
+              {a.status === "active" && a.closesAt > Date.now()
+                ? "Live"
+                : "Archive"}{" "}
+              · {n} {n === 1 ? "vote" : "votes"} ·{" "}
+              {new Date(a.createdAt).toLocaleDateString("en-GB", {
+                day: "numeric",
+                month: "short",
+              })}
+            </small>
+            <h3>
+              <a href={"/?poll=" + a._id}>{a.question}</a>
+            </h3>
+            <Bar yes={a.yesCount} n={n} options={labels} />
+            {confirmId === a._id ? (
+              <div className="review-actions">
+                <button
+                  className="danger"
+                  onClick={async () => {
+                    setError("");
+                    try {
+                      await removePoll({ adminToken, id: a._id });
+                      setConfirmId("");
+                    } catch (e) {
+                      setError(message(e));
+                    }
+                  }}
+                >
+                  Confirm remove
+                </button>
+                <button onClick={() => setConfirmId("")}>Cancel</button>
+              </div>
+            ) : (
+              <button onClick={() => setConfirmId(a._id)}>Remove</button>
+            )}
+          </article>
+        );
+      })}
+      {status === "Exhausted" && !results.length && <p>No polls here.</p>}
+      {status === "CanLoadMore" ? (
+        <button onClick={() => loadMore(20)}>More polls ↓</button>
+      ) : (
+        status.startsWith("Loading") && <p>Loading…</p>
+      )}
+    </main>
+  );
+}
+function Review() {
+  const key = "review.session";
+  const [adminToken, setAdminToken] = useState(() => {
+    try {
+      return localStorage.getItem(key) || "";
+    } catch {
+      return "";
+    }
+  });
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const login = useAction(db.adminLogin);
+  const logoutMut = useMutation(db.adminLogout);
+  const valid = useQuery(
+    db.reviewSession,
+    adminToken ? { adminToken } : "skip",
+  );
+  useEffect(() => {
+    if (adminToken && valid === false) {
+      setAdminToken("");
+      try {
+        localStorage.removeItem(key);
+      } catch {
+        /* ignore storage failures */
+      }
+    }
+  }, [adminToken, valid]);
+
+  async function onSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const next = await login({ password });
+      try {
+        localStorage.setItem(key, next);
+      } catch {
+        /* ignore storage failures */
+      }
+      setAdminToken(next);
+      setPassword("");
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function logout() {
+    const t = adminToken;
+    setAdminToken("");
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      /* ignore storage failures */
+    }
+    if (t) await logoutMut({ adminToken: t }).catch(() => {});
+  }
+
+  if (adminToken && valid === undefined) return <main>Checking access…</main>;
+  if (adminToken && valid)
+    return <ReviewDashboard adminToken={adminToken} onLogout={logout} />;
+  return (
+    <main>
+      <h1>review</h1>
+      <form className="panel" onSubmit={onSubmit}>
+        <label htmlFor="review-pw">Password</label>
+        <input
+          id="review-pw"
+          type="password"
+          autoComplete="current-password"
+          required
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+        />
+        <button className="primary" disabled={busy}>
+          {busy ? "Checking…" : "Unlock →"}
+        </button>
+        {error && <p role="alert">{error}</p>}
+      </form>
+    </main>
+  );
+}
 export default function App() {
+  const { q, poll, invite, page } = readRoute();
   const [light, setLight] = useState(() => {
     try {
       return localStorage.getItem("journal.theme") === "light";
@@ -1001,7 +1061,7 @@ export default function App() {
   return (
     <>
       <div className="stars" aria-hidden="true">
-        {["✧", "✦", "✧", "✧", "✦", "✧", "✧", "✦"].map((v, i) => (
+        {["✧", "✦", "✧", "✧", "✦"].map((v, i) => (
           <i key={i}>{v}</i>
         ))}
       </div>
@@ -1017,27 +1077,35 @@ export default function App() {
           <Sketch name={light ? "Lifestyle" : "sun"} />
         </button>
       </header>
-      {error ? (
+      {page === "Review" ? (
+        <Review />
+      ) : error ? (
         <main role="alert">
           {error} <a href="/">Retry</a>
         </main>
       ) : !token ? (
         <main>Getting ready…</main>
       ) : page === "Community" ? (
-        <Community token={token} />
+        <Community token={token} poll={poll} />
       ) : page === "Profile" ? (
         <Profile token={token} />
       ) : page === "Explore" ? (
         <Explore token={token} key={Math.floor(now / DAY)} />
       ) : (
-        <Daily key={Math.floor(now / DAY)} {...{ token, now }} />
+        <Daily
+          key={Math.floor(now / DAY)}
+          token={token}
+          now={now}
+          invite={invite}
+          dayParam={q.get("day")}
+        />
       )}
-      <footer className={page === "Daily" ? "" : "topnav"}>
-        <nav>
+      <footer className="site-nav">
+        <nav aria-label="Main navigation">
           {["Daily", "Profile", "Explore", "Community"].map((x, i) => (
             <a
               key={x}
-              href={x === "Daily" ? "/" : "?page=" + x}
+              href={x === "Daily" ? "/" : "/?page=" + x}
               aria-current={page === x ? "page" : undefined}
             >
               <Sketch name={x} />

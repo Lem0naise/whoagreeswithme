@@ -10,6 +10,7 @@ export default defineSchema({
     other: v.id("players"),
     day: v.number(),
     score: v.number(),
+    total: v.optional(v.number()),
   })
     .index("owner", ["owner", "day"])
     .index("pair", ["owner", "day", "other"]),
@@ -23,6 +24,7 @@ export default defineSchema({
     count: v.number(),
   })
     .index("poll", ["day", "poll"])
+    .index("by_poll", ["poll"])
     .index("rank", ["day", "count"]),
   rounds: defineTable({
     attached: v.optional(v.boolean()),
@@ -61,14 +63,27 @@ export default defineSchema({
     .index("player", ["player", "day"])
     .index("invite", ["invite"])
     .index("ref", ["ref"]),
-  inbox: defineTable({ options, text: v.string(), player: v.id("players") }),
   limits: defineTable({ minute: v.number(), n: v.number() }).index("minute", [
     "minute",
   ]),
+  adminLimits: defineTable({ minute: v.number(), n: v.number() }).index(
+    "minute",
+    ["minute"],
+  ),
+  adminSessions: defineTable({
+    tokenHash: v.string(),
+    expiresAt: v.number(),
+  })
+    .index("tokenHash", ["tokenHash"])
+    .index("expiresAt", ["expiresAt"]),
   referendums: defineTable({
     dailyKey: v.optional(v.string()),
+    source: v.optional(v.union(v.literal("community"), v.literal("daily"))),
     topic: v.optional(v.string()),
     total: v.optional(v.number()),
+    agreeRate: v.optional(v.number()),
+    disagreeRate: v.optional(v.number()),
+    closeness: v.optional(v.number()),
     options,
     question: v.string(),
     createdAt: v.number(),
@@ -76,13 +91,21 @@ export default defineSchema({
     status: v.union(v.literal("active"), v.literal("historic")),
     yesCount: v.number(),
     noCount: v.number(),
-    sourceQuestionId: v.optional(v.id("questionSubmissions")),
   })
     .index("by_status", ["status"])
+    .index("by_status_createdAt", ["status", "createdAt"])
+    .index("by_createdAt", ["createdAt"])
+    .index("by_source_createdAt", ["source", "createdAt"])
     .index("by_closesAt", ["closesAt"])
     .index("dailyKey", ["dailyKey"])
     .index("total", ["total"])
-    .searchIndex("search", { searchField: "question" }),
+    .index("agreeRate", ["agreeRate", "total"])
+    .index("disagreeRate", ["disagreeRate", "total"])
+    .index("closeness", ["closeness", "total"])
+    .searchIndex("search", {
+      searchField: "question",
+      filterFields: ["status", "source"],
+    }),
   votes: defineTable({
     referendumId: v.id("referendums"),
     voterKey: v.string(),
@@ -91,28 +114,4 @@ export default defineSchema({
   })
     .index("by_referendum", ["referendumId"])
     .index("by_referendum_voter", ["referendumId", "voterKey"]),
-  questionSubmissions: defineTable({
-    options,
-    text: v.string(),
-    createdAt: v.number(),
-    status: v.union(
-      v.literal("pending"),
-      v.literal("approved"),
-      v.literal("promoted"),
-    ),
-    yesCount: v.number(),
-    noCount: v.number(),
-  }).index("by_status", ["status"]),
-  questionApprovals: defineTable({
-    questionId: v.id("questionSubmissions"),
-    voterKey: v.string(),
-    choice: v.optional(v.union(v.literal("yes"), v.literal("no"))),
-    createdAt: v.number(),
-  })
-    .index("by_question", ["questionId"])
-    .index("by_question_voter", ["questionId", "voterKey"]),
-  appSettings: defineTable({
-    debugMode: v.boolean(),
-    updatedAt: v.number(),
-  }),
 });

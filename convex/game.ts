@@ -205,23 +205,38 @@ const picks = [
   ],
 ];
 
+export const DAILY_COUNT = 3;
 export function prompts(day: number) {
   const step = (i: number) =>
     bank[i][
-      (day * [1, 3, 5, 9, 11][i] + i * 7 + Math.floor(day / 28) * 2 * i) % 28
+      (((day * [1, 3, 5, 9, 11][i] + i * 7 + Math.floor(day / 28) * 2 * i) %
+        28) +
+        28) %
+        28
     ];
-  const list = topics.map((_, i) => step(i));
+  const g = ((day % 3) + 3) % 3;
+  const pickTopic = g + 1;
+  const [question, left, right] = picks[g][((day % 14) + 14) % 14];
+  const pickItem = {
+    text: question,
+    topic: topics[pickTopic],
+    options: { left, right },
+  };
   if (day % 28 === 0) {
-    list[0] = bank[0][0];
-    list[4] = bank[0][1];
+    return [
+      { text: bank[0][0], topic: topics[0] },
+      pickItem,
+      { text: bank[0][1], topic: topics[0] },
+    ];
   }
-  return list.map((text, i) => {
-    if (i > 0 && i < 4 && i !== 1 + (day % 3)) {
-      const [question, left, right] = picks[i - 1][day % 14];
-      return { text: question, topic: topics[i], options: { left, right } };
-    }
-    return { text, topic: i === 4 && day % 28 === 0 ? topics[0] : topics[i] };
-  });
+  const rest = [0, 1, 2, 3, 4].filter((t) => t !== pickTopic);
+  const t0 = rest[((day % 4) + 4) % 4];
+  const t2 = rest[(((day + 2) % 4) + 4) % 4];
+  return [
+    { text: step(t0), topic: topics[t0] },
+    pickItem,
+    { text: step(t2), topic: topics[t2] },
+  ];
 }
 const bit = (mask: number, i: number) => Boolean(mask & (1 << i));
 export const verdict = (yes: number, total: number) =>
@@ -233,7 +248,9 @@ export const verdict = (yes: number, total: number) =>
         ? "Agree"
         : "Disagree";
 export function insight(bins: number[]) {
-  // Prespecified pair, two-sided conservative 99% interval for a difference in proportions.
+  // Prespecified pair (first and last statement), two-sided conservative 99% interval for a difference in proportions.
+  if (bins.length < 4) return null;
+  const last = Math.round(Math.log2(bins.length)) - 1;
   let a = 0,
     b = 0,
     x = 0,
@@ -241,10 +258,10 @@ export function insight(bins: number[]) {
   bins.forEach((n, m) => {
     if (bit(m, 0)) {
       a += n;
-      if (bit(m, 4)) x += n;
+      if (bit(m, last)) x += n;
     } else {
       b += n;
-      if (bit(m, 4)) y += n;
+      if (bit(m, last)) y += n;
     }
   });
   if (Math.min(x, y, a - x, b - y) < 10 || Math.min(a, b) < 50) return null;

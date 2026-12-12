@@ -7,6 +7,6 @@ export default defineConfig({
     workersDev: true,
     domains: ["whoagreeswith.me"],
     env: { ASSETS: bindings.assets() },
-    assets: { runWorkerFirst: ["/", "/card.png"] },
+    assets: { runWorkerFirst: ["/", "/review", "/card.png"] },
   },
 });
